@@ -84,7 +84,7 @@ fn child() {
         }
         "show" => {
             let var = |name| env::var(name).unwrap_or_default();
-            let dir = env::current_dir().unwrap();
+            let dir = env::current_dir().unwrap().canonicalize().unwrap();
             print!("[{} {} {}]", var("GIVEN"), var("CARGO"), dir.display());
         }
         "burn" => {
@@ -339,18 +339,19 @@ async fn streams_can_be_files() {
 #[tokio::test]
 async fn directory_and_environment() {
     let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path().canonicalize().unwrap();
+    // Both sides compare this form. It is not for `Spec::dir`: on Windows it starts with \\?\.
+    let canonical = dir.path().canonicalize().unwrap();
     // Cargo sets CARGO for its tests.
     let cargo = env::var("CARGO").unwrap_or_default();
     for (clear_env, inherited) in [(false, cargo.as_str()), (true, "")] {
         let mut s = spec("show");
         s.env.push(("GIVEN".into(), "a b\"c".into()));
-        s.dir = dir.clone();
+        s.dir = dir.path().to_owned();
         s.clear_env = clear_env;
         s.stdout = Stdio::piped();
         let mut p = Process::start(s).unwrap();
         let out = read_all(p.take_stdout()).await;
-        let want = format!("[a b\"c {inherited} {}]", dir.display());
+        let want = format!("[a b\"c {inherited} {}]", canonical.display());
         assert!(out.ends_with(&want), "{out} is not {want}");
         p.wait().await.unwrap();
     }
