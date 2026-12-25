@@ -37,7 +37,7 @@ const READ: u64 = 128 << 10;
 /// A job as it is saved. `job.spec.env` is always empty: it can hold secrets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
-    /// See [`key`].
+    /// See [`Project::key`]. Empty if nothing should be learned from it.
     pub key: String,
     /// The daemon ran it, not a client.
     pub ours: bool,
@@ -96,7 +96,7 @@ impl Store {
             let start = half.iter().position(|b| *b == b'\n').map_or(0, |n| n + 1);
             replace(&path, &half[start..])?;
         }
-        let mut file = private().read(true).append(true).create(true).open(path)?;
+        let mut file = private().read(true).append(true).create(true).open(&path)?;
         let len = file.metadata()?.len();
         if len > 0 {
             let mut last = [0];
@@ -106,7 +106,7 @@ impl Store {
                 line.insert(0, b'\n');
             }
         }
-        undo_partial(&mut file, len, &line)
+        append(&mut file, &path, len, &line)
     }
 
     /// The jobs that were running, or that the daemon was going to run, when it last ran.
@@ -221,6 +221,7 @@ struct LogFile {
 }
 
 /// Files that only this user can read.
+#[cfg_attr(not(unix), expect(unused_mut))]
 fn private() -> OpenOptions {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -253,11 +254,15 @@ fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
     done
 }
 
-/// Appends all of `data` or, as far as the disk allows, nothing.
-fn undo_partial(file: &mut File, len: u64, data: &[u8]) -> io::Result<()> {
+/// Appends all of `data` or nothing. `len` is how long the file is.
+fn append(file: &mut File, path: &Path, len: u64, data: &[u8]) -> io::Result<()> {
     let done = file.write_all(data);
     if done.is_err() {
-        let _ = file.set_len(len);
+        // Windows does not let a handle that only appends shorten a file.
+        let _ = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(len));
     }
     done
 }
@@ -283,12 +288,13 @@ struct Run {
 impl Learned {
     pub fn add(&mut self, record: &Record) {
         let job = &record.job;
-        // A job that another machine ran says little about this one.
-        let (Some(start), Some(end), Some(outcome), None) =
-            (job.started_ms, job.ended_ms, job.outcome, &job.node)
+        let (Some(start), Some(end), Some(outcome)) = (job.started_ms, job.ended_ms, job.outcome)
         else {
             return;
         };
+        if record.key.is_empty() {
+            return;
+        }
         let command = self.commands.entry(record.key.clone()).or_default();
         command.last_ms = end;
         command.runs.push_back(Run {
@@ -381,7 +387,10 @@ impl Project {
         let mut hash = Sha256::new();
         hash.update(&self.id);
         for (n, arg) in argv.iter().enumerate() {
-            let mut arg = arg.replace(&self.root, ".");
+            let mut arg = match self.root.len() {
+                0 | 1 => arg.clone(),
+                _ => arg.replace(&self.root, "."),
+            };
             if n == 0 {
                 arg = arg.rsplit(['/', '\\']).next().unwrap_or_default().into();
                 for end in [".exe", ".cmd", ".bat"] {
@@ -466,7 +475,12 @@ impl Log {
                     .open(segment(&self.base, self.end.segment))?,
             ),
         };
-        undo_partial(file, self.end.len, data)?;
+        append(
+            file,
+            &segment(&self.base, self.end.segment),
+            self.end.len,
+            data,
+        )?;
         self.end.len += data.len() as u64;
         Ok(())
     }
@@ -764,6 +778,11 @@ mod tests {
         }));
         assert_eq!(l.commands.len(), COMMANDS);
         assert_eq!((l.budget("k4", 7), l.budget("k5", 7)), (7, 60));
+        let nameless = Record {
+            key: String::new(),
+            ..ran("a", 0, 1, 50)
+        };
+        assert_eq!(learned([nameless]).budget("", 7), 7);
     }
 
     #[test]
@@ -789,6 +808,11 @@ mod tests {
         assert_ne!(k, key(&main, &["npm", "test"]));
         assert_ne!(k, key(dir.path(), &["npm", "test", &in_main]));
         assert_ne!(key(&main, &["a", "b c"]), key(&main, &["a", "b", "c"]));
+        let argv = ["/bin/ls".to_string(), "/x".into()];
+        assert_eq!(Project::plain("/").key(&argv), {
+            let argv = ["ls".to_string(), "/x".into()];
+            Project::plain("/").key(&argv)
+        });
     }
 
     #[test]
@@ -871,14 +895,46 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn nothing_is_left_half_written_on_a_full_disk() {
-        let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-        assert!(undo_partial(&mut full, 0, b"x").is_err());
         let (_dir, s) = store();
         s.set_unfinished(&[ran("a", 0, 1, 0)]).unwrap();
         std::os::unix::fs::symlink("/dev/full", s.live().with_extension("tmp")).unwrap();
         assert!(s.set_unfinished(&[]).is_err());
         assert_eq!(ids(&s.unfinished().unwrap()), ["a"]);
         s.set_unfinished(&[]).unwrap();
+    }
+
+    /// A limit on the size of files acts like a disk that is full in the middle of a write. It needs a
+    /// process of its own, which runs this same test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_write_that_fails_halfway_is_undone() {
+        const SMALL: &str = "DACQ_TEST_SMALL_DISK";
+        let (dir, s) = store();
+        if std::env::var_os(SMALL).is_none() {
+            let limited = "trap '' XFSZ; ulimit -f 16; exec \"$0\" --exact \
+                           store::tests::a_write_that_fails_halfway_is_undone";
+            let run = std::process::Command::new("sh")
+                .args(["-c", limited])
+                .arg(std::env::current_exe().unwrap())
+                .env(SMALL, "1")
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{run:?}");
+            return;
+        }
+        let mut log = s.create_log("a");
+        let line = "x".repeat(999) + "\n";
+        for _ in 0..50 {
+            log.write(&[Output::Stdout(line.clone().into())]);
+        }
+        assert!(log.lost);
+        assert_eq!(s.log_end("a").unwrap(), Some(log.end));
+        let record = ran("a", 0, 1, 0);
+        let added = (0..200).filter(|_| s.add_finished(&record).is_ok()).count();
+        assert!(added < 200);
+        assert_eq!(s.finished().unwrap().len(), added);
+        assert!(fs::read(s.history()).unwrap().ends_with(b"\n"));
+        drop(dir);
     }
 
     #[test]
@@ -915,7 +971,8 @@ mod tests {
             s.create_log(id).write(&[Output::Stdout(vec![b'x'; 100])]);
         }
         let old = SystemTime::now() - Duration::from_secs(100);
-        let a = File::open(segment(&s.logs().join("a"), 0)).unwrap();
+        let a = segment(&s.logs().join("a"), 0);
+        let a = OpenOptions::new().write(true).open(a).unwrap();
         a.set_modified(old).unwrap();
         let kept = || {
             let mut ids: Vec<_> = s.log_files().unwrap().into_iter().map(|f| f.id).collect();

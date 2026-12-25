@@ -59,7 +59,7 @@ fn help_and_mistakes() {
     assert!(out(&help).contains("dacq run -- npm test"));
 
     for command in [
-        "run", "submit", "wait", "logs", "cancel", "status", "doctor", "agents",
+        "run", "submit", "wait", "logs", "cancel", "status", "doctor", "agents", "daemon",
     ] {
         let help = home.dacq(&[command, "--help"]);
         assert!(help.status.success(), "{command}");
