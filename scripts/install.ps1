@@ -55,7 +55,7 @@ if (!$PSBoundParameters.ContainsKey('BinDir')) {
 }
 if ($Service) {
     & $exe service install
-    if ($LASTEXITCODE) { throw "Cannot install the login task. Try running '$exe daemon' in a terminal." }
+    if ($LASTEXITCODE) { throw "Cannot install the login task, see above. If that does not say why, run '$exe daemon' in a terminal." }
     & $exe doctor
     if ($LASTEXITCODE) { throw 'Follow the fixes from dacq doctor above.' }
 } else {

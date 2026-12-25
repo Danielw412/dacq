@@ -1,6 +1,6 @@
 use super::*;
 
-/// Acts on the first word of a job: `done`, `local`, `lost`, `stuck` or `flood`.
+/// Acts on the first word of a job: `done`, `local`, `lost`, `stuck` or `works`, which never ends.
 #[derive(Default)]
 struct Hub {
     asked: Mutex<Vec<(JobSpec, Option<Duration>)>>,
@@ -45,6 +45,9 @@ impl Router for Hub {
                 node: "linuxbox".into(),
             })
             .await?;
+            if what == "works" {
+                pending::<()>().await;
+            }
             relay
                 .send(Relay::Output(Output::Stdout("hi\n".into())))
                 .await?;
@@ -152,4 +155,52 @@ async fn hanging_up_cancels_an_offloaded_job() {
     p.leave().await;
     tokio::task::yield_now().await;
     assert_eq!(hub.dropped.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_knows_which_jobs_end_with_it() {
+    let b = bench();
+    b.daemon.set_router(Arc::new(Hub::default()));
+    let tied = async || {
+        let mut jobs: Vec<Job> = b.get(Request::Tied).await.unwrap();
+        jobs.sort_by_key(|j| j.spec.argv[0].clone());
+        jobs
+    };
+    let names = |jobs: &[Job]| -> Vec<_> { jobs.iter().map(|j| j.spec.argv[0].clone()).collect() };
+
+    // Clients carry on without a daemon, whether they run something or wait.
+    let (_runs, ..) = b.running("runs").await;
+    let mut waits = b.lease(spec(&["waits"])).await;
+    waits.queued().await;
+    assert_eq!(tied().await, []);
+
+    b.submit(&["submitted"]).await;
+    let sent_here = spec(&["from lapless"]);
+    b.daemon
+        .submit(sent_here, Some("lapless".into()), None)
+        .unwrap();
+    let mut stuck = b.ask(offload("stuck")).await;
+    stuck.queued().await;
+    let mut works = b.ask(offload("works")).await;
+    works.queued().await;
+    assert!(matches!(works.event().await, Event::Started { .. }));
+
+    let jobs = tied().await;
+    assert_eq!(
+        names(&jobs),
+        ["from lapless", "stuck", "submitted", "works"]
+    );
+    assert_eq!(jobs[0].origin.as_deref(), Some("lapless"));
+    let how = |j: &Job| (j.id.clone(), j.state, j.position, j.node.clone());
+    assert_eq!(how(&jobs[1]), ("r1".into(), State::Queued, Some(1), None));
+    let there = Some("linuxbox".into());
+    assert_eq!(how(&jobs[3]), ("r1".into(), State::Running, None, there));
+    assert!(jobs.iter().all(|j| j.spec.env.is_empty()));
+
+    stuck.leave().await;
+    works.leave().await;
+    assert_eq!(names(&tied().await), ["from lapless", "submitted"]);
+    b.daemon.shut_down().await;
+    assert_eq!(b.daemon.tied(), []);
+    assert_eq!(b.daemon.status().jobs.len(), 2, "those of clients");
 }

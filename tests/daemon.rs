@@ -790,6 +790,12 @@ fn two_daemons_and_a_hub() {
         // The worker is lost after the command has started: nobody may say that it is safe to run again.
         let client = remote("tree").spawn().unwrap();
         let tree = here.tree().await;
+        let sent: Vec<Job> = here.ask(Request::Tied).await;
+        let taken: Vec<Job> = there.ask(Request::Tied).await;
+        assert_eq!((sent.len(), taken.len()), (1, 1));
+        assert_eq!(sent[0].id, taken[0].id);
+        assert_eq!(sent[0].node.as_deref(), Some("there"));
+        assert_eq!(taken[0].origin.as_deref(), Some("here"));
         there.process.kill().unwrap();
         dead(&tree).await;
         assert_eq!(ended(client).await.0, 76);

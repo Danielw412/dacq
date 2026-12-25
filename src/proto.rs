@@ -117,6 +117,28 @@ pub struct Job {
     pub outcome: Option<Outcome>,
 }
 
+impl Job {
+    /// One that waits.
+    pub fn new(id: String, class: Class, spec: JobSpec) -> Job {
+        Job {
+            id,
+            spec,
+            state: State::Queued,
+            class,
+            budget: 0,
+            position: None,
+            reason: None,
+            origin: None,
+            node: None,
+            tree: None,
+            created_ms: now_ms(),
+            started_ms: None,
+            ended_ms: None,
+            outcome: None,
+        }
+    }
+}
+
 /// Names a process tree so that a reused PID is never mistaken for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeRef {
@@ -247,6 +269,9 @@ pub enum Request {
     },
     /// End the pause. Reply: `Option<Pause>`, what it was.
     Resume,
+    /// Which jobs end if the daemon stops: those that it runs, and those that it has sent to other
+    /// machines. Reply: `Vec<Job>`, oldest first.
+    Tied,
     /// Reply: [`NodeStatus`].
     Status,
     /// Reply: `Option<Fleet>`.

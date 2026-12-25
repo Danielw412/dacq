@@ -107,22 +107,8 @@ struct Worker {
 
 impl<'a> Run<'a> {
     fn new(node: &'a Node, spec: JobSpec, relay: mpsc::Sender<Relay>) -> Result<Run<'a>> {
-        let job = Job {
-            id: random_id()?,
-            state: State::Queued,
-            class: spec.class.unwrap_or(Class::Heavy),
-            budget: 0,
-            position: None,
-            reason: None,
-            origin: None,
-            node: None,
-            tree: None,
-            created_ms: now_ms(),
-            started_ms: None,
-            ended_ms: None,
-            outcome: None,
-            spec,
-        };
+        let class = spec.class.unwrap_or(Class::Heavy);
+        let job = Job::new(random_id()?, class, spec);
         Ok(Run { node, relay, job })
     }
 
