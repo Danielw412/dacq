@@ -137,6 +137,10 @@ impl Tree {
         globs: &[String],
         out: &mut (dyn AsyncWrite + Send + Unpin),
     ) -> Result<()> {
+        assert!(
+            !globs.iter().any(|g| g.contains('\\')),
+            "another system may read it"
+        );
         let input = std::fs::read(self.root.join("input")).map_err(io)?;
         out.write_all(&input).await.map_err(io)?;
         match globs {
@@ -146,7 +150,14 @@ impl Tree {
     }
 }
 
-pub async fn extract(tar: &mut (dyn AsyncRead + Send + Unpin), root: &Path) -> Result<()> {
+pub async fn extract(
+    tar: &mut (dyn AsyncRead + Send + Unpin),
+    root: &Path,
+    globs: &[String],
+    rel_dir: &str,
+) -> Result<()> {
+    let asked = format!("{} in {rel_dir}", globs.join(" "));
+    std::fs::write(root.join("asked"), asked).map_err(io)?;
     let mut files = Vec::new();
     tar.read_to_end(&mut files).await.map_err(io)?;
     std::fs::write(root.join("pulled"), files).map_err(io)

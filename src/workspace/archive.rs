@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashSet},
+    ffi::OsStr,
     fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -94,6 +95,30 @@ impl Patterns {
         }
         Ok(found)
     }
+
+    /// Whether `find` could have found a file of this name.
+    fn allow(&self, file: &Path) -> bool {
+        self.0.iter().any(|(start, pattern)| {
+            let below = file.strip_prefix(start);
+            below.is_ok_and(|b| !b.iter().any(is_skipped))
+                && file
+                    .ancestors()
+                    .take_while(|a| a.starts_with(start))
+                    .any(|a| is_match(pattern, a))
+        })
+    }
+}
+
+fn is_skipped(name: &OsStr) -> bool {
+    name == ".git" || name == "node_modules"
+}
+
+fn is_match(pattern: &glob::Pattern, path: &Path) -> bool {
+    let options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..Default::default()
+    };
+    pattern.matches_path_with(path, options)
 }
 
 /// The directory to start from, and the whole pattern.
@@ -145,11 +170,7 @@ fn walk(
     let Ok(meta) = fs::symlink_metadata(&path) else {
         return Ok(());
     };
-    let options = glob::MatchOptions {
-        require_literal_separator: true,
-        ..Default::default()
-    };
-    let inside = inside || pattern.matches_path_with(at, options);
+    let inside = inside || is_match(pattern, at);
     if !meta.is_dir() {
         if inside && (meta.is_file() || meta.is_symlink()) {
             found.insert(at.to_owned());
@@ -158,7 +179,7 @@ fn walk(
     }
     for entry in fs::read_dir(path)? {
         let name = entry?.file_name();
-        if name != ".git" && name != "node_modules" {
+        if !is_skipped(&name) {
             walk(root, &at.join(name), pattern, inside, found)?;
         }
     }
@@ -226,10 +247,14 @@ fn is_executable(meta: &fs::Metadata) -> bool {
     }
 }
 
-pub async fn extract(tar: &mut (dyn AsyncRead + Send + Unpin), root: &Path) -> Result<()> {
+pub async fn extract(
+    tar: &mut (dyn AsyncRead + Send + Unpin),
+    root: &Path,
+    wanted: Patterns,
+) -> Result<()> {
     let (tx, rx) = mpsc::channel(4);
     let root = root.to_owned();
-    let work = tokio::task::spawn_blocking(move || read_tar(ChunkReader::new(rx), &root));
+    let work = tokio::task::spawn_blocking(move || read_tar(ChunkReader::new(rx), &root, &wanted));
     let fed = async {
         loop {
             let mut chunk = vec![0; CHUNK];
@@ -250,7 +275,7 @@ pub async fn extract(tar: &mut (dyn AsyncRead + Send + Unpin), root: &Path) -> R
     Ok(())
 }
 
-fn read_tar(input: impl Read, root: &Path) -> Result<()> {
+fn read_tar(input: impl Read, root: &Path, wanted: &Patterns) -> Result<()> {
     let windows = cfg!(windows);
     let mut archive = tar::Archive::new(input);
     for entry in archive.entries()? {
@@ -258,13 +283,11 @@ fn read_tar(input: impl Read, root: &Path) -> Result<()> {
         let name = entry.path_bytes().into_owned();
         let shown = String::from_utf8_lossy(&name).into_owned();
         let kind = entry.header().entry_type();
-        let trimmed = name.strip_suffix(b"/").filter(|_| kind.is_dir());
-        let Some(file) = relative(trimmed.unwrap_or(&name), windows) else {
+        let Some(file) = relative(&name, windows) else {
             bail!("refused {shown:?}: it does not name a file inside the target directory");
         };
-        if kind.is_dir() {
-            make_dirs(root, &file)?;
-            continue;
+        if !wanted.allow(&file) {
+            bail!("refused {shown:?}: nobody asked for it");
         }
         let parent = file.parent().unwrap_or(Path::new(""));
         make_dirs(root, parent)?;
@@ -520,6 +543,28 @@ mod tests {
         for whole in ["dist", "dist/", "./dist", "dist/**", "dist/**/*.js"] {
             assert_eq!(find(whole, "."), ["dist/a.js", "dist/sub/b.js"], "{whole}");
         }
+        // The receiving side has only the names, and must come to the same answer.
+        let all = "a.log dist/a.js dist/sub/b.js web/dist/c.js web/a[1].log node_modules/x/a.log \
+                   .git/a.log .env";
+        for glob in [
+            "*.log",
+            "**/*.log",
+            "dist",
+            "dist/**",
+            "dist/*.js",
+            "**",
+            ".",
+            "node_modules/x",
+        ] {
+            for base in [".", "web"] {
+                let patterns = Patterns::new(&[glob.into()], base).unwrap();
+                let names = all.split(' ').filter(|f| patterns.allow(Path::new(f)));
+                let allowed: BTreeSet<_> = names.map(String::from).collect();
+                let found = BTreeSet::from_iter(find(glob, base));
+                assert_eq!(allowed, found, "{glob} in {base}");
+            }
+        }
+        assert_eq!(find("node_modules/x", "."), ["node_modules/x/a.log"]);
         assert_eq!(find("dist/*.js", "."), ["dist/a.js"]);
         assert_eq!(find("dist", "web"), ["web/dist/c.js"]);
         assert_eq!(find(".", "web"), ["web/a[1].log", "web/dist/c.js"]);

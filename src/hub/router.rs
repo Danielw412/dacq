@@ -101,8 +101,8 @@ struct Worker {
     link: Link,
     /// Open until the worker has the job in its queue, so that the hub counts it.
     placement: Option<Link>,
-    /// The caller's side of the paths in the output.
-    root: String,
+    /// None if the job came without files.
+    source: Option<Source>,
 }
 
 impl<'a> Run<'a> {
@@ -157,18 +157,13 @@ impl<'a> Run<'a> {
             None
         };
         let (name, addr, placement) = self.place(source.as_ref()).await?;
-        self.connect(&name, &addr, source.as_ref())
-            .await
-            .map(|link| Worker {
-                name: name.clone(),
-                link,
-                placement: Some(placement),
-                root: match &source {
-                    Some(s) => s.root.to_string_lossy().into_owned(),
-                    None => spec.dir.clone(),
-                },
-            })
-            .with_context(|| format!("{name} did not take the job"))
+        let link = self.connect(&name, &addr, source.as_ref()).await;
+        Ok(Worker {
+            link: link.with_context(|| format!("{name} did not take the job"))?,
+            name,
+            placement: Some(placement),
+            source,
+        })
     }
 
     async fn place(&self, source: Option<&Source>) -> Result<(String, String, Link)> {
@@ -230,6 +225,7 @@ impl<'a> Run<'a> {
                 env: passed(&self.node.config.fleet.env_pass, &spec.env),
                 session: None,
                 require: Requirements::default(),
+                pull: spec.pull.iter().map(|p| slashes(p)).collect(),
                 ..spec.clone()
             }),
             repo: source.map(|s| Repo {
@@ -306,8 +302,13 @@ impl<'a> Run<'a> {
             name,
             link,
             placement,
-            root,
+            source,
         } = worker;
+        // The caller's side of the paths in the output.
+        let root = match source {
+            Some(s) => s.root.to_string_lossy().into_owned(),
+            None => self.job.spec.dir.clone(),
+        };
         let mut paths: Option<(Rewriter, Rewriter)> = None;
         loop {
             let frame = tokio::select! {
@@ -347,7 +348,7 @@ impl<'a> Run<'a> {
                     self.queued(position, format!("{name}: {reason}")).await?;
                 }
                 Reply::Ok(Progress::Ready { root: there }) => {
-                    paths = Some((Rewriter::new(&there, root), Rewriter::new(&there, root)));
+                    paths = Some((Rewriter::new(&there, &root), Rewriter::new(&there, &root)));
                     *started = true;
                     self.job.started_ms = Some(now_ms());
                     link.tx.send(&Order::Go).await?;
@@ -375,7 +376,7 @@ impl<'a> Run<'a> {
                     self.job.budget = job.budget;
                     self.job.reason = job.reason;
                     self.job.outcome = job.outcome;
-                    if files && let Err(e) = self.pull(link, root).await {
+                    if files && let Err(e) = self.pull(link, source.as_ref()).await {
                         let text = format!("dacq: cannot copy files back from {name}: {e:#}\n");
                         self.output(Output::Stderr(text.into_bytes())).await?;
                         // Success would make the caller go on with files that are not there.
@@ -401,18 +402,28 @@ impl<'a> Run<'a> {
         sent.context("the caller is gone")
     }
 
-    async fn pull(&self, link: &mut Link, root: &str) -> Result<()> {
+    async fn pull(&self, link: &mut Link, source: Option<&Source>) -> Result<()> {
+        let source = source.context("it sent files of a job that has none")?;
         let (to, mut from) = tokio::io::duplex(MAX_CHUNK);
         tokio::try_join!(
             net::receive_stream(&mut link.rx, to, self.node.max_stream()),
             async {
                 let mut from = &mut from;
-                workspace::extract(&mut from, Path::new(root)).await?;
+                let globs = &self.job.spec.pull;
+                workspace::extract(&mut from, &source.root, globs, &source.rel_dir).await?;
                 tokio::io::copy(from, &mut tokio::io::sink()).await?;
                 anyhow::Ok(())
             }
         )?;
         Ok(())
+    }
+}
+
+/// A pattern as any system reads it.
+fn slashes(pattern: &str) -> String {
+    match cfg!(windows) {
+        true => pattern.replace('\\', "/"),
+        false => pattern.into(),
     }
 }
 

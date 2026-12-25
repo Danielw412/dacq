@@ -1242,10 +1242,11 @@ fn outputs_come_back() {
         write(&f.root, "web/src.txt", "edited");
         write(&f.root, "web/dist/a.js", "an older result");
         let mut tar = Vec::new();
-        tree.collect(&["dist".into(), "*.txt".into()], &mut tar)
+        let globs = ["dist".into(), "*.txt".into()];
+        tree.collect(&globs, &mut tar).await.unwrap();
+        extract(&mut &tar[..], &f.root, &globs, "web")
             .await
             .unwrap();
-        extract(&mut &tar[..], &f.root).await.unwrap();
 
         let read = |n: &str| fs::read(f.root.join(n)).unwrap();
         assert_eq!(read("web/dist/a.js"), b"a");
@@ -1272,36 +1273,91 @@ fn outputs_come_back() {
         for cut in [100, 600, 5000, 200_000] {
             let to = f.dir.0.join(format!("cut{cut}"));
             fs::create_dir(&to).unwrap();
-            assert!(extract(&mut &tar[..cut], &to).await.is_err());
+            assert!(extract(&mut &tar[..cut], &to, &globs, "web").await.is_err());
             assert!(!to.join("web/dist/deep/b.bin").exists());
             assert!(!format!("{:?}", contents(&to)).contains(".dacq-tmp"));
         }
     });
 }
 
+/// Written by hand, as the tar crate would not.
+fn entry(name: &str, kind: tar::EntryType, target: &str) -> Vec<u8> {
+    let file = kind.is_file();
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+    h.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
+    h.set_entry_type(kind);
+    h.set_mode(0o644);
+    h.set_size(if file { 4 } else { 0 });
+    h.set_cksum();
+    let mut bytes = h.as_bytes().to_vec();
+    if file {
+        bytes.extend(b"evil");
+        bytes.resize(1024, 0);
+    }
+    bytes
+}
+
+/// A worker may only send what `--pull` asked for, whatever else it would like to write here.
+#[test]
+fn files_that_nobody_asked_for_are_refused() {
+    use tar::EntryType::{Directory, Regular, Symlink};
+    let dir = Dir::new();
+    let globs = ["dist/**".into(), "*.xml".into()];
+    let asked = [
+        entry("web/dist/a.js", Regular, ""),
+        entry("web/report.xml", Regular, ""),
+    ]
+    .concat();
+    let end = vec![0; 1024];
+    run(async {
+        let root = dir.0.join("fine");
+        fs::create_dir(&root).unwrap();
+        let tar = [&asked[..], &end].concat();
+        extract(&mut &tar[..], &root, &globs, "web").await.unwrap();
+        assert_eq!(contents(&root).len(), 2);
+
+        for (i, extra) in [
+            entry("web/src/main.rs", Regular, ""),
+            entry("web/package.json", Regular, ""),
+            entry("web/deep/report.xml", Regular, ""),
+            entry("web/distant", Regular, ""),
+            entry("web/dist/node_modules/x.js", Regular, ""),
+            entry("dist/a.js", Regular, ""), // right name, wrong directory
+            entry("report.xml", Regular, ""),
+            entry(".bashrc", Regular, ""),
+            entry("web/src", Symlink, "dist"),
+            entry("web/src", Directory, ""),
+            entry("web/src/", Directory, ""),
+            entry("web/dist/empty", Directory, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = dir.0.join(format!("extra{i}"));
+            fs::create_dir(&root).unwrap();
+            let tar = [&asked[..], &extra, &end].concat();
+            let e = extract(&mut &tar[..], &root, &globs, "web").await;
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("refused"), "{i}: {e}");
+            assert_eq!(contents(&root), contents(&dir.0.join("fine")), "{i}: {e}");
+        }
+        // Nothing asked for, nothing taken.
+        let root = dir.0.join("none");
+        fs::create_dir(&root).unwrap();
+        extract(&mut &asked[..], &root, &[], ".").await.unwrap_err();
+        assert!(contents(&root).is_empty());
+    });
+}
+
 #[test]
 fn extract_refuses_to_leave_the_directory() {
     use tar::EntryType::{Fifo, Link, Regular, Symlink};
+    let all = ["**".into()];
     let dir = Dir::new();
     let root = dir.0.join("root");
     fs::create_dir(&root).unwrap();
     write(&dir.0, "victim", "safe");
-    // Written by hand, as the tar crate would not.
-    let entry = |name: &str, kind, target: &str| {
-        let mut h = tar::Header::new_gnu();
-        h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
-        h.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
-        h.set_entry_type(kind);
-        h.set_mode(0o644);
-        h.set_size(if kind == Regular { 4 } else { 0 });
-        h.set_cksum();
-        let mut bytes = h.as_bytes().to_vec();
-        if kind == Regular {
-            bytes.extend(b"evil");
-            bytes.resize(1024, 0);
-        }
-        bytes
-    };
     let absolute = dir.0.join("victim");
     let absolute = absolute.to_str().unwrap();
     let mut cases = vec![
@@ -1323,7 +1379,7 @@ fn extract_refuses_to_leave_the_directory() {
     }
     run(async {
         for case in &cases {
-            let e = extract(&mut &case[..], &root)
+            let e = extract(&mut &case[..], &root, &all, ".")
                 .await
                 .unwrap_err()
                 .to_string();
@@ -1333,14 +1389,14 @@ fn extract_refuses_to_leave_the_directory() {
         {
             // The user's own link is not followed either, and neither is one from the stream.
             std::os::unix::fs::symlink("..", root.join("up")).unwrap();
-            extract(&mut &entry("up/victim", Regular, "")[..], &root)
+            extract(&mut &entry("up/victim", Regular, "")[..], &root, &all, ".")
                 .await
                 .unwrap_err();
             let two = [entry("s", Symlink, "sub"), entry("s/x", Regular, "")].concat();
-            extract(&mut &two[..], &root).await.unwrap_err();
+            extract(&mut &two[..], &root, &all, ".").await.unwrap_err();
             // A link at the target is replaced, not written through.
             std::os::unix::fs::symlink("../victim", root.join("out")).unwrap();
-            extract(&mut &entry("out", Regular, "")[..], &root)
+            extract(&mut &entry("out", Regular, "")[..], &root, &all, ".")
                 .await
                 .unwrap();
             assert_eq!(fs::read(root.join("out")).unwrap(), b"evil");

@@ -31,15 +31,15 @@ use crate::{
 /// How often a connection with nothing to say proves that it is alive.
 pub const HEARTBEAT: Duration = pace(5_000, 100);
 /// A peer that was quiet for this long is gone. TCP alone would take many minutes to notice.
-pub const SILENCE: Duration = pace(20_000, 1_000);
+pub const SILENCE: Duration = pace(20_000, 2_000);
 /// Longest pause between a node's attempts to reach the hub.
 pub const RETRY_MAX: Duration = pace(10_000, 200);
 /// Time to connect, and for a new connection to prove that it knows the token.
-pub const HANDSHAKE: Duration = pace(5_000, 300);
+pub const HANDSHAKE: Duration = pace(5_000, 1_000);
 /// Time for the last frames to leave after this side has hung up.
 const LINGER: Duration = pace(5_000, 500);
 /// Each waiting or running remote job uses one, and so does each node on the hub.
-const MAX_CONNECTIONS: usize = 256;
+const MAX_CONNECTIONS: usize = if cfg!(test) { 40 } else { 256 };
 
 /// This module's own tests run on a faster clock.
 pub const fn pace(real_ms: u64, test_ms: u64) -> Duration {

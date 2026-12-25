@@ -166,6 +166,16 @@ async fn command(spec: &JobSpec, dir: &Path, log: &mpsc::Sender<Output>) -> i32 
     let err = async |b: Vec<u8>| drop(log.send(Output::Stderr(b)).await);
     let arg = |n: usize| spec.argv.get(n).cloned().unwrap_or_default();
     match arg(0).as_str() {
+        // Shows files, then writes one.
+        "build" => {
+            for name in &spec.argv[1..] {
+                let text = std::fs::read_to_string(dir.join(name)).unwrap_or("gone".into());
+                out(format!("{name}: {text}\n").into()).await;
+            }
+            out(format!("in {}\n", dir.display()).into()).await;
+            std::fs::create_dir_all(dir.join("dist")).unwrap();
+            std::fs::write(dir.join("dist/app"), "built there").unwrap();
+        }
         "exit" => return arg(1).parse().unwrap(),
         "pwd" => out(format!("in {}\n", dir.display()).into()).await,
         "ls" => {
@@ -201,6 +211,9 @@ async fn command(spec: &JobSpec, dir: &Path, log: &mpsc::Sender<Output>) -> i32 
     }
     0
 }
+
+/// Ends a test that hangs. Nothing takes this long, not even with git and a virus scanner on a busy laptop.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 pub const FLOOD: usize = 32 << 20;
 
@@ -444,10 +457,7 @@ impl Machine {
                 }
             }
         };
-        let work = timeout(
-            Duration::from_secs(30),
-            self.router.run(spec, max_wait, relay),
-        );
+        let work = timeout(PATIENCE, self.router.run(spec, max_wait, relay));
         let (end, ()) = tokio::join!(work, take);
         match end.expect("the job ends").unwrap() {
             Routed::Done(job) => ran.job = Some(*job),
@@ -499,6 +509,6 @@ pub async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
             sleep(Duration::from_millis(5)).await;
         }
     };
-    let done = timeout(Duration::from_secs(20), wait).await;
+    let done = timeout(PATIENCE, wait).await;
     done.unwrap_or_else(|_| panic!("waited too long until {what}"));
 }

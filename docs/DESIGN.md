@@ -258,7 +258,8 @@ A remote job runs on an exact copy of the caller's working tree, dirty files inc
 - **Dependencies are native to the worker.** Never copy `node_modules`. Run the setup command (from
   `.dacq.toml`, else detected from the nearest lockfile) only when the lockfile hash changed.
 - Remote paths in output are rewritten to the caller's, including across chunk boundaries.
-- `--pull GLOB` copies matching outputs back, and refuses paths outside the tree.
+- `--pull GLOB` copies matching outputs back. The caller's side checks every name again, and refuses
+  files that do not match and paths outside the tree: the worker does not decide what is written.
   Patterns are relative to the job's directory. Only files that the job created or changed are sent.
 - Not supported yet: submodules, Git LFS and other filters, nested repositories, SHA-256 repositories. Say
   so and run locally.
