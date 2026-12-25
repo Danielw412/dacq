@@ -269,7 +269,8 @@ impl Paths {
             .join("dacq");
         Ok(Paths {
             config: config.join("dacq"),
-            run: var("XDG_RUNTIME_DIR").map_or_else(|| state.clone(), |r| r.join("dacq")),
+            run: runtime_dir(var("XDG_RUNTIME_DIR"))
+                .map_or_else(|| state.clone(), |r| r.join("dacq")),
             state,
             home: None,
         })
@@ -298,6 +299,25 @@ fn var(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// The daemon runs as a service, which always has XDG_RUNTIME_DIR. A client in an agent's cleaned up
+/// environment may not, and must still look for the socket in the same place.
+#[cfg(unix)]
+fn runtime_dir(set: Option<PathBuf>) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    set.or_else(|| {
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        let dir = PathBuf::from(format!("/run/user/{uid}"));
+        std::fs::metadata(&dir)
+            .is_ok_and(|m| m.uid() == uid)
+            .then_some(dir)
+    })
+}
+
+#[cfg(not(unix))]
+fn runtime_dir(set: Option<PathBuf>) -> Option<PathBuf> {
+    set
 }
 
 fn host_name() -> String {
@@ -352,6 +372,17 @@ mod tests {
         std::fs::write(paths.config_file(), "nope").unwrap();
         let err = format!("{:#}", Config::load(&paths).unwrap_err());
         assert!(err.contains("config.toml"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_socket_is_found_without_the_variable() {
+        let set = var("XDG_RUNTIME_DIR").filter(|d| d.starts_with("/run/user") && d.is_dir());
+        if let Some(dir) = set {
+            assert_eq!(runtime_dir(None), Some(dir));
+        }
+        let own = PathBuf::from("/elsewhere");
+        assert_eq!(runtime_dir(Some(own.clone())), Some(own));
     }
 
     #[test]

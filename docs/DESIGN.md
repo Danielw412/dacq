@@ -226,4 +226,4 @@ A remote job runs on an exact copy of the caller's working tree, dirty files inc
 | State, logs, caches | `~/.local/state/dacq` | `%LOCALAPPDATA%\dacq` |
 | Endpoint | `$XDG_RUNTIME_DIR/dacq/dacq.sock` | `\\.\pipe\dacq-<user SID>` |
 
-`DACQ_HOME` moves all of them under one directory. Every test uses it.
+On Linux, `/run/user/<uid>` is used when `XDG_RUNTIME_DIR` is not set. `DACQ_HOME` moves all of them under one directory. Every test uses it.
