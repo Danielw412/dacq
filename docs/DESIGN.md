@@ -170,7 +170,10 @@ machine.
 Placement is a pure function of fleet state and request. Filter by requirements (`os`, `arch`, tools,
 free memory, `accept_remote`), then prefer: a free slot, then a warm repo, then the most headroom, then
 the lowest name. Prefer local when local could start now. Placed jobs count against a node until its
-next heartbeat reports them, so a burst does not all land on one machine.
+next heartbeat reports them, so a burst does not all land on one machine. A job waits only for nodes that
+can take it later, and a later job of its class does not take their room. The requirements bind the origin
+too: if it does not meet them, "local" is only the answer when no node that is online ever could, and says
+why. For its first 16 s a hub does not say that, since the nodes are still connecting.
 
 `--max-wait` covers the global queue too. When it passes, the daemon withdraws the job and answers
 `Local`; the client then takes a lease with no wait left, and exits 75 if there is no room. Only the side
@@ -182,17 +185,34 @@ Failures: hub unreachable, or worker lost **before** the command started: run lo
 `--where` binds the origin too: if it names another OS, architecture or node, the client exits 125 (or 75
 once `--max-wait` has passed) instead of running the command locally.
 
+So that the origin always knows which it is, the worker asks before it starts: when the job has its slot
+and its files are ready it sends `Ready`, and the command starts only after the origin's `Go`. No `Go`
+sent means that nothing ran and nothing will. So when a wait runs out before that, the origin just hangs up
+and answers `Local` at once; the worker then cancels the job.
+
+Both ends of a network connection send a sign of life every 5 s and give up after 20 s without one, since
+a sleeping laptop closes nothing. An origin that hangs up on purpose says so, and its job is cancelled at
+once; one that is lost leaves its job 5 s to finish.
+
+On the worker a command gets the daemon's own environment plus the forwarded variables. What setup prints
+goes to stderr, so that stdout is the command's alone. Without a git repository (only with `--where
+node=NAME`) it runs in an empty directory. If `--pull` fails after the command succeeded, the exit code is
+76: the caller must not go on with files that never came.
+
 ### Security
 
 A node that accepts remote jobs runs commands sent over the network. So:
 
 - `accept_remote` is **false** by default.
 - The network listener binds only to the machine's Tailscale address, never `0.0.0.0`. It refuses to
-  start if there is none. A loopback address is allowed for tests.
+  start if there is none. If `fleet.hub` is itself a loopback address, as in tests, everything stays on
+  loopback instead. Peers outside the Tailscale ranges are dropped, and a node sends its token only over a
+  connection that runs through Tailscale: with Tailscale down, the hub's name can lead to a stranger.
 - The first frame of a network connection carries the fleet token, compared in constant time. Nothing
   else is read before it, and a stranger gets no hint of what is listening. The token is a 0600 file,
   never a flag, log line or error message. Tailscale encrypts the traffic.
-- Only the environment variables in `env_pass` are forwarded. The caller's environment is not sent.
+- Only the environment variables in `env_pass` are forwarded, and the worker applies its own `env_pass`
+  again. The caller's environment is not sent. Statuses sent to the hub carry no environment at all.
 - The network understands only `hub::NetRequest`, a separate type from the local `proto::Request`.
 - Frames, streams, waiting times and connection counts have limits. IDs from the network never reach a path unvalidated.
 

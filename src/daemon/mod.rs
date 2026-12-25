@@ -55,9 +55,9 @@ pub trait Router: Send + Sync {
     /// Places the job, relays its progress and output, and resolves when it is final. Dropping the
     /// future cancels the job.
     ///
-    /// If the command has not started after `max_wait`, withdraw it. A job that already reached a
-    /// worker may be starting at that moment, so ask the worker: `Local` only once it confirms that the
-    /// command never started, otherwise carry on as if there were no limit.
+    /// If the command has not started after `max_wait`, withdraw it and return `Local`. A worker starts
+    /// a command only with this side's permission, so that is known without asking. Once the permission
+    /// is given, carry on as if there were no limit.
     fn run(
         &self,
         spec: JobSpec,

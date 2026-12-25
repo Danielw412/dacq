@@ -146,7 +146,8 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
         self.frame(Kind::End, &[]).await
     }
 
-    async fn frame(&mut self, kind: Kind, body: &[u8]) -> io::Result<()> {
+    /// One frame as it is. The caller keeps to the limit of its kind.
+    pub(crate) async fn frame(&mut self, kind: Kind, body: &[u8]) -> io::Result<()> {
         let mut out = Vec::with_capacity(5 + body.len());
         out.push(kind as u8);
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
