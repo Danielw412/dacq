@@ -10,7 +10,7 @@ use crate::{
     config::{Config, Paths, Size},
     metrics::Sampler,
     proto::Metrics,
-    setup::service,
+    setup::service::{self, Service},
 };
 
 const HELP: &str = "\
@@ -61,7 +61,7 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
     let mut checks = vec![
         Check("config", config_file(&paths, &config)),
         Check("daemon", daemon(&dial).await),
-        Check("service", login_service(service::status())),
+        Check("service", login_service(service::status(Service::Daemon))),
     ];
     let config = config.unwrap_or_default();
     checks.push(Check("metrics", readings(&metrics, config.queue.temp_max)));

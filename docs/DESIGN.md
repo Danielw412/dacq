@@ -284,6 +284,11 @@ include = [".env.test"]              # ignored files that jobs need
 `dacq run [--light|--heavy] [--weight N] [--mem 2g] [--max-wait 90s] [--time-limit 20m] [--lock KEY]
 [--offload] [--where os=linux,tool=node] [--pull GLOB] -- command args...`
 
+`dacq service install|uninstall|status [hub]` manages what starts at login: this machine's daemon, or with
+`hub` the fleet's hub, which runs on Linux only for now. On Linux these are two systemd user units,
+`dacq.service` and `dacq-hub.service`. systemd starts either again after every failure and never gives up,
+because the reason may pass by itself: at boot, the hub can be there before Tailscale.
+
 ## Files
 
 | What | Linux | Windows |

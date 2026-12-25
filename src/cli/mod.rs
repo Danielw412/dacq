@@ -46,7 +46,7 @@ Commands:
   status   show what is running and waiting
   doctor   check that dacq works here
   agents   teach coding agents to use dacq
-  service  start the daemon at login
+  service  start the daemon, or the hub, at login
   daemon   run this machine's queue
   hub      run the fleet's hub
   token    create or import the fleet token

@@ -28,13 +28,13 @@ use windows_sys::Win32::{
     },
 };
 
-use super::Status;
+use super::{Service, Status};
 use crate::{config::Paths, ipc};
 
 /// How long to wait for the daemon to start or stop.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-pub fn install(exe: &Path) -> Result<()> {
+pub fn install(_: Service, exe: &Path) -> Result<()> {
     let task = Task::find()?;
     if task.0.home.is_some() {
         bail!("the service would not see DACQ_HOME; unset it and try again");
@@ -42,11 +42,11 @@ pub fn install(exe: &Path) -> Result<()> {
     task.install(exe)
 }
 
-pub fn uninstall() -> Result<()> {
+pub fn uninstall(_: Service) -> Result<()> {
     Task::find()?.uninstall()
 }
 
-pub fn status() -> Result<Status> {
+pub fn status(_: Service) -> Result<Status> {
     Task::find()?.status()
 }
 

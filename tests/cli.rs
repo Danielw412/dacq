@@ -60,6 +60,7 @@ fn help_and_mistakes() {
 
     for command in [
         "run", "submit", "wait", "logs", "cancel", "status", "doctor", "agents", "daemon",
+        "service",
     ] {
         let help = home.dacq(&[command, "--help"]);
         assert!(help.status.success(), "{command}");
@@ -124,6 +125,96 @@ fn agents_get_the_rule_under_dacq_home() {
     let broken = home.dacq(&["agents", "install"]);
     assert_eq!(broken.status.code(), Some(1));
     assert!(out(&broken).contains("one pair"));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn the_hub_is_a_service_only_on_linux() {
+    let home = Home::new();
+    for action in ["install", "uninstall", "status"] {
+        let o = home.dacq(&["service", action, "hub"]);
+        assert_eq!(o.status.code(), Some(125), "{action}");
+        assert!(err(&o).contains("the hub runs on Linux"), "{action}");
+    }
+}
+
+/// With a stand-in for systemctl. It is the only program in PATH, so the real one cannot be reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_hub_is_a_service_beside_the_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let path = |name: &str| home.0.path().join(name);
+    fs::create_dir(path("bin")).unwrap();
+    let systemctl = path("bin/systemctl");
+    let script = "#!/bin/sh\n\
+        echo \"$*\" >> \"$DACQ_HOME/log\"\n\
+        case \"$*\" in\n\
+        *is-active*dacq-hub.service) [ -e \"$DACQ_HOME/up\" ];;\n\
+        *is-active*) exit 3;;\n\
+        esac\n";
+    fs::write(&systemctl, script).unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let service = |args: &[&str]| {
+        home.command(&[&["service"], args].concat())
+            .env("PATH", path("bin"))
+            .env("XDG_CONFIG_HOME", path("xdg"))
+            .output()
+            .unwrap()
+    };
+    let calls = || {
+        let log = fs::read_to_string(path("log")).unwrap();
+        fs::remove_file(path("log")).unwrap();
+        log
+    };
+    let unit = path("xdg/systemd/user/dacq-hub.service");
+
+    assert_eq!(out(&service(&["status"])), "not installed, not running\n");
+    assert_eq!(out(&service(&["uninstall", "hub"])).lines().count(), 1);
+    calls();
+
+    fs::write(path("up"), "").unwrap();
+    let o = service(&["install", "hub"]);
+    assert!(out(&o).contains("The hub runs now"), "{o:?}");
+    let text = fs::read_to_string(&unit).unwrap();
+    assert!(text.contains("dacq\" hub\n"), "{text}");
+    assert!(text.contains("DACQ_HOME="), "{text}");
+    assert!(!path("xdg/systemd/user/dacq.service").exists());
+    assert_eq!(
+        calls(),
+        "--user daemon-reload\n\
+         --user enable dacq-hub.service\n\
+         --user restart dacq-hub.service\n\
+         --user --quiet is-active dacq-hub.service\n"
+    );
+    assert_eq!(out(&service(&["status", "hub"])), "installed, running\n");
+    assert_eq!(
+        out(&service(&["status"])),
+        "daemon: not installed, not running\nhub: installed, running\n"
+    );
+    calls();
+
+    assert!(service(&["uninstall", "hub"]).status.success());
+    assert!(!unit.exists());
+    assert_eq!(
+        calls(),
+        "--user disable --now dacq-hub.service\n--user daemon-reload\n"
+    );
+
+    // systemctl reports success also for a hub that ends at once, for lack of a token for example.
+    fs::remove_file(path("up")).unwrap();
+    let o = service(&["install", "hub"]);
+    assert_eq!(o.status.code(), Some(125));
+    assert!(err(&o).contains("run `dacq hub` to see why"), "{o:?}");
+
+    for wrong in [
+        &["install", "hbu"][..],
+        &["install", "hub", "x"],
+        &["start"],
+    ] {
+        assert_eq!(service(wrong).status.code(), Some(125), "{wrong:?}");
+    }
 }
 
 // ---- With a daemon that follows a script, on the real socket or pipe ----
