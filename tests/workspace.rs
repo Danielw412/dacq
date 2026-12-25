@@ -1079,6 +1079,24 @@ fn npm_installs_once() {
     });
 }
 
+/// Drops `work` as soon as `started` is true, however long a busy machine needs for that.
+async fn cancel_when<T>(work: impl Future<Output = T>, started: impl Fn() -> bool) {
+    let watch = async {
+        while !started() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let either = async {
+        tokio::select! {
+            _ = work => panic!("it ended by itself"),
+            () = watch => {}
+        }
+    };
+    timeout(Duration::from_secs(60), either)
+        .await
+        .expect("it starts");
+}
+
 #[test]
 fn a_cancelled_setup_ends_everything_it_started() {
     // Something in the background that shows whether it is alive, as an install script might leave.
@@ -1092,8 +1110,7 @@ fn a_cancelled_setup_ends_everything_it_started() {
     let beats = || fs::metadata(f.dir.0.join("cache/beat")).map_or(0, |m| m.len());
     run(async {
         let (snapshot, _) = send(&f.cache, &f.root).await;
-        let r = timeout(Duration::from_secs(2), checkout(&f.cache, &snapshot)).await;
-        assert!(r.is_err() && beats() > 0);
+        cancel_when(checkout(&f.cache, &snapshot), || beats() > 0).await;
         std::thread::sleep(Duration::from_millis(500));
         let after = beats();
         std::thread::sleep(Duration::from_millis(500));
@@ -1101,8 +1118,7 @@ fn a_cancelled_setup_ends_everything_it_started() {
 
         // The next job does not believe that the setup was done.
         let (tx, _rx) = mpsc::channel(100);
-        let second = timeout(Duration::from_secs(2), f.cache.checkout(&snapshot, tx)).await;
-        assert!(second.is_err() && beats() > after);
+        cancel_when(f.cache.checkout(&snapshot, tx), || beats() > after).await;
         write(&f.root, ".dacq.toml", "setup = ''");
         let tree = f.job(&f.root).await;
         assert_eq!(sent(&tree.root, &[]), sent(&f.root, &[]));

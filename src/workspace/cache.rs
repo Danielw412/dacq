@@ -449,8 +449,11 @@ fn forget(slot: &Path) -> io::Result<()> {
 }
 
 impl Ready {
+    /// In one step: a file that was cut short would cost a tree that is whole.
     fn write(&self, slot: &Path) -> io::Result<()> {
-        fs::write(slot.join("ready"), serde_json::to_vec(self)?)
+        let new = slot.join("ready.new");
+        fs::write(&new, serde_json::to_vec(self)?)?;
+        fs::rename(&new, slot.join("ready"))
     }
 }
 
