@@ -6,22 +6,28 @@ permissions: { contents: read }
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env: { CARGO_INCREMENTAL: 0, CARGO_TERM_COLOR: always }
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix: { os: [ubuntu-latest, windows-latest] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - run: go vet ./...
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
       - if: runner.os == 'Linux'
         run: |
-          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          GOOS=darwin go build ./...
-          go test -race ./...
-      - if: runner.os == 'Windows'
-        run: go test ./...
+          cargo fmt --check
+          rustup target add aarch64-apple-darwin
+          cargo check --locked --target aarch64-apple-darwin

@@ -1,6 +1,6 @@
 # dacq design
 
-dacq (Distributed Agent Compute Queue) is one small Go binary that queues heavy commands started by
+dacq (Distributed Agent Compute Queue) is one small Rust binary that queues heavy commands started by
 coding agents, so several agents can share a machine, and can send portable commands to an idle
 machine on the same Tailscale network.
 
@@ -9,8 +9,8 @@ same PR.
 
 ## Goals
 
-- **Light.** One static binary. Daemon under 20 MB RSS and about 0% CPU when idle. Three
-  dependencies: `golang.org/x/sys`, `github.com/Microsoft/go-winio`, `github.com/BurntSushi/toml`.
+- **Light.** One binary. Daemon under 10 MB RSS and about 0% CPU when idle. One thread, no HTTP stack, no
+  database. Dependencies are listed in `Cargo.toml`; each one costs build time on small laptops.
 - **Transparent.** `dacq run -- X` has X's output, exit code and signals.
 - **Never the reason work stops.** No daemon, no hub or no network means the command still runs.
 - **Local first.** Every machine protects itself. The hub only adds placement.
@@ -22,7 +22,7 @@ Non-goals: multi-user scheduling, containers, preemption, a web UI, running untr
 
 | Node | OS | CPU | RAM | Notes |
 |---|---|---|---|---|
-| desktop | Windows 11 | i5-1145G7, 4c/8t | 32 GB | No Go or gcc on PATH, little free disk |
+| desktop | Windows 11 | i5-1145G7, 4c/8t | 32 GB | No C compiler, little free disk |
 | lapless | Ubuntu 26.04 | i7-8650U, 4c/8t | 15 GB | Often runs a 6 GB VM. Reaches 95-98 C under any load |
 | linuxbox (latitude7370) | Mint | m7-6Y75, 2c/4t, fanless | 15 GB | Always on, runs the user's services. Natural hub |
 
@@ -42,18 +42,18 @@ and permissions of whoever called it. A daemon that ran commands for clients wou
 agent's sandbox. The daemon only counts.
 
 `submit` and jobs arriving from another node have no client to run in, so the daemon runs those.
-Both paths use `internal/proc`.
+Both paths use `proc`.
 
 ### Lease lifecycle
 
-1. Client opens `POST /v1/lease` and keeps the response open. Events arrive as NDJSON.
-2. `queued` (position, reason) is sent at once if it cannot start, then when position or reason
-   changes, at most every 5 s, plus a keepalive every 15 s.
-3. `granted`: client starts the command and posts `/v1/jobs/{id}/started` with its `TreeRef`.
-4. Client posts `/v1/jobs/{id}/finished` with exit code and usage, then closes.
-5. If the stream drops without `finished`, the client died. The daemon releases the lease once the
-   process tree is gone, and kills the tree if it is still alive after 5 s. If `started` never came,
-   it releases at once.
+1. The client connects and sends `Request::Lease`.
+2. `Queued` (position, reason) comes back at once if the job cannot start, then when position or reason
+   changes, at most every 5 s.
+3. `Granted`: the client starts the command and sends `Report::Started` with its `TreeRef`.
+4. The client sends `Report::Finished` with the outcome, then closes.
+5. If the connection drops without `Finished`, the client died. The daemon releases the lease once the
+   process tree is gone, and kills the tree if it is still alive after 5 s. If `Started` never came, it
+   releases at once.
 
 ### Waiting longer than a tool timeout
 
@@ -80,9 +80,9 @@ other rule deadlocks a one-slot machine.
 
 dacq's own messages go to stderr, prefixed `dacq: `. A job that starts at once prints nothing.
 
-## Scheduler (`internal/sched`)
+## Scheduler (`sched`)
 
-Pure and deterministic: no I/O, no goroutines, no clock. Time and metrics are arguments. That is what
+Pure and deterministic: no I/O, no tasks, no clock. Time and metrics are arguments. That is what
 makes it testable, so keep it that way.
 
 - **Classes.** `heavy` jobs take `weight` of `heavy_slots`. `light` jobs take one of `light_slots`.
@@ -103,11 +103,12 @@ makes it testable, so keep it that way.
 - **Exclusive key.** Jobs with the same `lock_key` never overlap. Off by default.
 - **Every wait has a reason** a person can read: "waiting for memory: needs 2.0 GB, 1.1 GB free".
 
-## Processes (`internal/proc`)
+## Processes (`proc`)
 
 Killing a job kills the whole tree. Nothing survives a cancel, a time limit or a dead client.
 
-- **Linux:** own process group, `PR_SET_PDEATHSIG` on the direct child, SIGTERM then SIGKILL after
+- **Linux:** own process group, `PR_SET_PDEATHSIG` on the direct child (it follows the thread that
+  started it; dacq has one), SIGTERM then SIGKILL after
   10 s. If the caller is in the foreground of a terminal, hand the terminal over so Ctrl-C and
   prompts work.
 - **Windows:** a Job Object with `KILL_ON_JOB_CLOSE`, assigned before the child runs (start suspended).
@@ -116,42 +117,37 @@ Killing a job kills the whole tree. Nothing survives a cancel, a time limit or a
 - `TreeRef` carries PID and start time, so a reused PID is never signalled.
 - Jobs run at lower CPU priority by default (`nice 5`, `BELOW_NORMAL_PRIORITY_CLASS`).
 
-## Local API (`internal/ipc`, `internal/daemon`)
+## Connections (`wire`, `ipc`, `daemon`)
 
-HTTP/JSON over a Unix socket (mode 0600, in a 0700 directory) or a named pipe (current user only).
-Types are in `internal/proto`.
+Every connection, local or not, carries the same frames: a kind byte, a big-endian u32 length, and the
+bytes. JSON frames hold messages; output and packs travel as raw bytes. One request per connection, and
+closing a connection means "I am gone", which is how a dead client or node is noticed without
+heartbeats. There is no HTTP.
 
-| Method and path | Purpose |
-|---|---|
-| `POST /v1/lease` | Acquire; NDJSON `Event` stream held for the life of the job |
-| `POST /v1/jobs/{id}/started`, `/finished` | Lease reports |
-| `POST /v1/jobs` | Submit; returns `Job` |
-| `POST /v1/offload` | Body is `JobSpec`. NDJSON `Event` stream: output and `finished`, or `local` meaning nothing started and the client should take a lease. Dropping the stream cancels the job |
-| `GET /v1/jobs`, `GET /v1/jobs/{id}` | Read |
-| `GET /v1/jobs/{id}/wait?timeout=` | Long poll until the job ends |
-| `GET /v1/jobs/{id}/logs?follow=&tail=` | Raw output |
-| `POST /v1/jobs/{id}/cancel` | Cancel |
-| `GET /v1/status` | `NodeStatus` |
-| `GET /v1/fleet` | `Fleet`, asked from the hub |
+Locally that is a Unix socket (mode 0600, in a 0700 directory) or a named pipe (current user only). The
+first frame is a `proto::Request`; the replies to each are documented there. JSON replies are wrapped in
+`proto::Reply`, so an error can always be told apart. `Lease` and `Offload` reply with a sequence of
+`Event`s, each wrapped the same way.
 
 State is a directory of small files: a JSONL history used for learning, and one log file per daemon-run
 job, with size and age limits. No database. After a restart the daemon must not over-admit: it
 re-adopts live trees from its state and marks dead ones `lost`.
 
-## Fleet (`internal/hub`)
+## Fleet (`hub`)
 
 Control goes through the hub. **Job data goes directly between nodes**, since the hub is the weakest
 machine.
 
-1. Each daemon with a `[fleet]` section posts a `Heartbeat` every 5 s, and at once when a job starts or
-   ends. A node missing for 20 s gets no work.
-2. For an offloadable job, the origin daemon asks the hub to place it (`POST /v1/hub/place`, long poll).
-   The hub answers with a node, or `local`. If nothing fits yet, the request waits in the **global
+1. Each daemon with a `[fleet]` section keeps a connection to the hub and sends its
+   `NodeStatus` every 5 s, and at once when a job starts or ends. A node missing for 20 s gets no work.
+2. For an offloadable job, the origin daemon asks the hub to place it. The hub answers with a node, or
+   "local". If nothing fits yet, the request waits in the **global
    queue**, in order.
-3. The origin talks to the worker: `POST /v1/remote/prepare`, then `POST /v1/remote/jobs`. The worker
-   puts the job in its own **local queue**, so its own limits always win. Checkout and dependency setup
-   run inside the job's slot (`daemon.Prepare`), since `npm ci` can be as heavy as the job.
-4. Output streams back to the origin, which relays it to the client.
+3. The origin connects to the worker, asks which commits it has, and sends the pack and the job. The
+   worker puts the job in its own **local queue**, so its own limits always win. Checkout and dependency setup
+   run inside the job's slot (`daemon::Prepare`), since `npm ci` can be as heavy as the job.
+4. Output streams back to the origin, which relays it to the client. When the job is done, files that
+   match `--pull` follow.
 
 Placement is a pure function of fleet state and request. Filter by requirements (`os`, `arch`, tools,
 free memory, `accept_remote`), then prefer: a free slot, then a warm repo, then the most headroom, then
@@ -168,13 +164,14 @@ A node that accepts remote jobs runs commands sent over the network. So:
 - `accept_remote` is **false** by default.
 - The network listener binds only to the machine's Tailscale address, never `0.0.0.0`. It refuses to
   start if there is none. A loopback address is allowed for tests.
-- Every network request needs the fleet token (`Authorization: Bearer`), compared in constant time.
-  The token is a 0600 file, never a flag, log line or error message.
+- The first frame of a network connection carries the fleet token, compared in constant time. Nothing
+  else is read before it, and a stranger gets no hint of what is listening. The token is a 0600 file,
+  never a flag, log line or error message. Tailscale encrypts the traffic.
 - Only the environment variables in `env_pass` are forwarded. The caller's environment is not sent.
-- The network listener serves only `/v1/remote/*`, `/v1/hub/*` and the job routes for remote jobs.
-- Request bodies and path components have limits. IDs from the network never reach a path unvalidated.
+- The network understands only `hub::NetRequest`, a separate type from the local `proto::Request`.
+- Frames, streams, waiting times and connection counts have limits. IDs from the network never reach a path unvalidated.
 
-## Workspaces (`internal/workspace`)
+## Workspaces (`workspace`)
 
 A remote job runs on an exact copy of the caller's working tree, dirty files included.
 

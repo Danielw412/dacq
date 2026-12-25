@@ -1,0 +1,49 @@
+[package]
+name = "dacq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Distributed Agent Compute Queue: a small job queue for machines that run several coding agents"
+repository = "https://github.com/Danielw412/dacq"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny" # allowed module by module, for system calls only
+unused_must_use = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# Debug builds are most of a target directory. Backtraces keep file and line.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dependencies]
+anyhow = "1.0.105"
+getrandom = "0.4.4"
+glob = "0.3.4"
+lexopt = "0.3.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tar = "0.4.47"
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros", "signal", "process"] }
+toml = "1.2.3"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

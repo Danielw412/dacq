@@ -1,0 +1,289 @@
+//! Types shared by the client, the daemon and the hub.
+//!
+//! Everything here crosses a process boundary, possibly between two versions of dacq: add optional
+//! fields freely, never change the meaning of one. Times are Unix milliseconds, sizes are bytes.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// Peers that speak another version are refused with a message naming both.
+pub const VERSION: u32 = 1;
+
+/// Exit codes that dacq itself uses. See docs/DESIGN.md.
+pub mod exit {
+    pub const STILL_QUEUED: i32 = 75;
+    pub const INFRASTRUCTURE: i32 = 76;
+    pub const TIME_LIMIT: i32 = 124;
+    pub const USAGE: i32 = 125;
+    pub const CANCELLED: i32 = 130;
+}
+
+/// Set to the job ID in the environment of every job. Its presence means "already admitted".
+pub const ENV_JOB: &str = "DACQ_JOB";
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    Heavy,
+    Light,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Queued,
+    /// The client left with exit 75; its place is kept.
+    Parked,
+    Running,
+    Exited,
+    Cancelled,
+    /// Parked for too long.
+    Expired,
+    /// Its process or its node vanished.
+    Lost,
+}
+
+impl State {
+    /// Whether a job in this state will never change again.
+    pub fn is_final(self) -> bool {
+        !matches!(self, State::Queued | State::Parked | State::Running)
+    }
+}
+
+/// What a caller asks for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobSpec {
+    /// For a lease this is only shown to people: the client runs the command itself, and may have
+    /// arguments that are not UTF-8.
+    pub argv: Vec<String>,
+    /// Absolute, on the machine that receives the spec.
+    pub dir: String,
+    /// Full environment of a submitted job. Empty for leases.
+    pub env: Vec<(String, String)>,
+    /// None lets the daemon choose.
+    pub class: Option<Class>,
+    /// Heavy slots; None means 1.
+    pub weight: Option<u32>,
+    /// None means learned, else a default.
+    pub mem: Option<u64>,
+    /// Jobs with the same key never overlap.
+    pub lock_key: Option<String>,
+    /// Agent session, part of a parked ticket's identity.
+    pub session: Option<String>,
+    pub time_limit_ms: Option<u64>,
+    pub require: Requirements,
+    /// Files to copy back from a remote workspace.
+    pub pull: Vec<String>,
+}
+
+/// Restricts which node may run a job. Empty matches any.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Requirements {
+    pub node: Option<String>,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub spec: JobSpec,
+    pub state: State,
+    pub class: Class,
+    /// Memory set aside for it.
+    pub budget: u64,
+    /// Place in line, 1 is next. None when not waiting.
+    pub position: Option<u32>,
+    /// Why it waits, for people.
+    pub reason: Option<String>,
+    /// Node that sent it, for remote jobs.
+    pub origin: Option<String>,
+    /// Node that runs it, for offloaded jobs.
+    pub node: Option<String>,
+    pub tree: Option<TreeRef>,
+    pub created_ms: u64,
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
+    pub outcome: Option<Outcome>,
+}
+
+/// Names a process tree so that a reused PID is never mistaken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeRef {
+    pub pid: u32,
+    /// Opaque: clock ticks since boot on Linux, a FILETIME on Windows.
+    pub start: u64,
+}
+
+/// How a command ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    /// 128 + n when signal n ended it on Unix.
+    pub code: i32,
+    /// Highest resident memory of the whole tree.
+    pub peak_rss: u64,
+    pub cpu_ms: u64,
+}
+
+/// One reading of a machine. None means this platform cannot tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Metrics {
+    pub cpus: u32,
+    /// Percent, since the previous reading.
+    pub cpu_idle: Option<f32>,
+    pub mem_total: Option<u64>,
+    pub mem_available: Option<u64>,
+    /// PSI memory "some avg10", percent. Linux only.
+    pub mem_pressure: Option<f32>,
+    /// CPU package, Celsius.
+    pub temp: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeStatus {
+    pub name: String,
+    pub version: String,
+    /// As in `std::env::consts`: "linux", "windows".
+    pub os: String,
+    pub arch: String,
+    /// Such as "node24", "cargo".
+    pub tools: Vec<String>,
+    pub accept_remote: bool,
+    /// host:port of its network listener.
+    pub addr: Option<String>,
+    pub heavy_slots: u32,
+    pub light_slots: u32,
+    pub heavy_used: u32,
+    pub light_used: u32,
+    pub metrics: Metrics,
+    /// Waiting and running.
+    pub jobs: Vec<Job>,
+    /// Repository IDs with a ready checkout.
+    pub warm_repos: Vec<String>,
+}
+
+/// The hub's view of one node.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeState {
+    pub node: NodeStatus,
+    pub last_seen_ms: u64,
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fleet {
+    pub hub: String,
+    pub nodes: Vec<NodeState>,
+    /// Length of the global queue.
+    pub queued: u32,
+}
+
+/// The first frame a local client sends. One request per connection.
+///
+/// This enum is separate from [`crate::hub::NetRequest`] on purpose: a request that is only allowed
+/// locally cannot even be parsed from the network.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Request {
+    /// Wait for a slot, then hold it while the client runs the command. Replies are [`Event`]s; after
+    /// `Granted` the client sends [`Report`]s. Closing the connection ends the lease.
+    Lease {
+        spec: JobSpec,
+        max_wait_ms: Option<u64>,
+    },
+    /// Queue a job that the daemon runs. Reply: [`Job`].
+    Submit { spec: JobSpec },
+    /// Run on another machine if one is free. Replies: [`Event`]s and output frames, ending with
+    /// `Finished`, or `Local`. Closing the connection cancels the job.
+    Offload { spec: JobSpec },
+    /// Reply: `Vec<Job>`, newest first, finished ones included.
+    Jobs,
+    /// Reply: [`Job`] once it is final.
+    Wait { id: String },
+    /// Reply: output frames, then an End frame.
+    Logs {
+        id: String,
+        follow: bool,
+        /// Only the last n lines.
+        tail: Option<u32>,
+    },
+    /// Reply: [`Job`].
+    Cancel { id: String },
+    /// Reply: [`NodeStatus`].
+    Status,
+    /// Reply: `Option<Fleet>`.
+    Fleet,
+}
+
+/// What a lease holder tells the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "did", rename_all = "snake_case")]
+pub enum Report {
+    Started { tree: TreeRef },
+    Finished { outcome: Outcome },
+}
+
+/// Progress of a lease or an offloaded job.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Queued {
+        id: String,
+        position: u32,
+        reason: String,
+    },
+    Granted {
+        id: String,
+    },
+    /// The maximum wait passed. The place in line is kept; the connection ends.
+    Parked {
+        id: String,
+        position: u32,
+        reason: String,
+    },
+    Cancelled {
+        id: String,
+    },
+    /// Another machine starts the command now.
+    Started {
+        id: String,
+        node: String,
+    },
+    /// The offloaded job is final.
+    Finished {
+        job: Box<Job>,
+    },
+    /// Nothing started anywhere: take a lease and run it here.
+    Local {
+        reason: String,
+    },
+}
+
+/// Wraps every JSON reply to a request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply<T> {
+    Ok(T),
+    /// For people; it says what to do next.
+    Err(String),
+}
+
+impl<T> From<Reply<T>> for anyhow::Result<T> {
+    fn from(r: Reply<T>) -> Self {
+        match r {
+            Reply::Ok(v) => Ok(v),
+            Reply::Err(e) => Err(anyhow::Error::msg(e)),
+        }
+    }
+}

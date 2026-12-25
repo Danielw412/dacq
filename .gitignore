@@ -1,5 +1,2 @@
-/dacq
-/dacq.exe
+/target
 /dist/
-*.test
-*.out
