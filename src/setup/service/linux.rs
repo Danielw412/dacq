@@ -63,7 +63,11 @@ fn unit_file() -> Result<PathBuf> {
 /// KillMode=mixed the daemon gets to end its own jobs politely, and only then is the rest killed.
 /// Without OOMPolicy=continue, one of its jobs running out of memory would take the daemon down.
 fn unit(exe: &Path, env: &[(&str, String)]) -> Result<String> {
-    let exe = quote(exe.to_str().context("the path of dacq is not UTF-8")?)?;
+    let exe = exe.to_str().context("the path of dacq is not UTF-8")?;
+    if exe.contains(['"', '\'', '\\']) {
+        bail!("systemd cannot run {exe}: move dacq to a path without quotes and backslashes");
+    }
+    let exe = quote(exe)?;
     let mut vars = String::new();
     for (name, value) in env {
         vars += &format!("Environment={}\n", quote(&format!("{name}={value}"))?);
@@ -121,12 +125,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_unit_survives_odd_paths_and_does_not_kill_politeness() {
-        let env = [("PATH", "/a b/bin:/50%/bin".to_string())];
-        let text = unit(Path::new("/opt/my \"apps\"/dacq"), &env).unwrap();
+    fn what_the_unit_says() {
+        let env = [("PATH", "/a \"b\"/bin:/50%/bin".to_string())];
+        let text = unit(Path::new("/opt/my 50%/dacq"), &env).unwrap();
         for line in [
-            r#"ExecStart="/opt/my \"apps\"/dacq" daemon"#,
-            r#"Environment="PATH=/a b/bin:/50%%/bin""#,
+            r#"ExecStart="/opt/my 50%%/dacq" daemon"#,
+            r#"Environment="PATH=/a \"b\"/bin:/50%%/bin""#,
             "KillMode=mixed",
             "OOMPolicy=continue",
             "WantedBy=default.target",
@@ -134,16 +138,17 @@ mod tests {
             assert!(text.lines().any(|l| l == line), "{line} is not in\n{text}");
         }
         assert!(unit(Path::new("/a\nExecStartPre=/evil"), &[]).is_err());
+        assert!(unit(Path::new("/it's/dacq"), &[]).is_err());
     }
 
     /// systemd itself reads the unit, without installing it.
     #[test]
     fn systemd_accepts_the_unit() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("50% da\"cq");
+        let exe = dir.path().join("my 50% dacq");
         fs::copy("/bin/true", &exe).unwrap();
         let file = dir.path().join(UNIT);
-        let env = [("PATH", "/a b/bin:/50%/bin".to_string())];
+        let env = [("PATH", "/a \"b\"/bin:/50%/bin".to_string())];
         fs::write(&file, unit(&exe, &env).unwrap()).unwrap();
         let out = Command::new("systemd-analyze")
             .args(["verify", "--user", "--man=no"])
