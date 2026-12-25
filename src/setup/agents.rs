@@ -16,7 +16,8 @@ use anyhow::{Context, Result, bail};
 const START: &str = "<!-- dacq:start";
 const END: &str = "<!-- dacq:end -->";
 
-/// Agents read this in every session, so each line has to earn its place.
+/// Agents read this in every session, so each line has to earn its place. [`OFFLOAD`] may go before
+/// [`LAST`].
 const RULE: &str = r#"<!-- dacq:start (written by `dacq agents install`, which overwrites changes made in here) -->
 ## Heavy commands go through dacq
 
@@ -37,6 +38,22 @@ until there is room, instead of slowing everything down:
   that it has not run yet and keeps its place in line: run exactly the same command again.
 - If there is no `dacq` command, run the heavy command without it.
 <!-- dacq:end -->"#;
+
+/// Where [`OFFLOAD`] goes.
+const LAST: &str = "- If there is no `dacq` command";
+
+/// For machines that should send work away. A job on another machine lacks more than one may think, and
+/// an agent that does not know this would look for the mistake in the code.
+const OFFLOAD: &str = r#"- Add `--offload` to tests, type checks, linting and builds that only have to pass:
+  `dacq run --offload -- npm test`. When this machine is full, they run on another one, mostly Linux, on a
+  copy of the repository with your changes. New files that git does not ignore are copied too.
+- No `--offload` for package installs, or if the command needs this operating system, a service on this
+  machine, variables you set, or files that git ignores, such as `.env`. What it writes stays there, so
+  none either if you need its files, unless you name them: `--pull "dist/**"`.
+- `dacq: running on ...` means that it went to another machine. If it fails there and your changes do not
+  explain that, run it again without `--offload` before you look for the mistake. Do the same after exit
+  code 76, which means that the result is unknown.
+"#;
 
 /// Agents, and their instruction file for every project. All of them read Markdown.
 const AGENTS: [(&str, &str, &str); 4] = [
@@ -76,8 +93,8 @@ pub fn agents(home: &Path) -> Vec<Agent> {
         .collect()
 }
 
-pub fn state(file: &Path) -> Result<State> {
-    if let Some(edit) = install(file)? {
+pub fn state(file: &Path, offload: bool) -> Result<State> {
+    if let Some(edit) = install(file, offload)? {
         return Ok(match edit.at.is_empty() {
             true => State::Absent,
             false => State::Outdated,
@@ -95,11 +112,18 @@ pub struct Edit {
     new: Vec<u8>,
 }
 
+fn rule(offload: bool) -> String {
+    match offload {
+        true => RULE.replacen(LAST, &format!("{OFFLOAD}{LAST}"), 1),
+        false => RULE.into(),
+    }
+}
+
 /// What adds the rule or brings it up to date. None if there is nothing to do.
-pub fn install(file: &Path) -> Result<Option<Edit>> {
+pub fn install(file: &Path, offload: bool) -> Result<Option<Edit>> {
     let old = read(file)?;
     let nl = line_break(&old);
-    let rule = RULE.replace('\n', nl);
+    let rule = rule(offload).replace('\n', nl);
     let (at, new) = match find(&old).with_context(|| format!("in {}", file.display()))? {
         Some(at) => (at, rule),
         None if old.is_empty() => (0..0, rule + nl),
@@ -267,13 +291,13 @@ mod tests {
             b"mixed\r\nline\nbreaks\n\n\n",
         ] {
             let (_home, file) = home(text);
-            assert_eq!(state(&file).unwrap(), State::Absent);
-            install(&file).unwrap().unwrap().apply().unwrap();
+            assert_eq!(state(&file, false).unwrap(), State::Absent);
+            install(&file, false).unwrap().unwrap().apply().unwrap();
             let with = fs::read(&file).unwrap();
             assert!(with.starts_with(text));
-            assert_eq!(state(&file).unwrap(), State::Current);
+            assert_eq!(state(&file, false).unwrap(), State::Current);
             assert!(
-                install(&file).unwrap().is_none(),
+                install(&file, false).unwrap().is_none(),
                 "installing is idempotent"
             );
             let crlf = with.windows(2).filter(|w| w == b"\r\n").count();
@@ -296,7 +320,7 @@ mod tests {
         assert_eq!(all[0].file.as_deref(), Some(&*file));
         assert!(all[1..].iter().all(|a| a.file.is_none()));
 
-        install(&file).unwrap().unwrap().apply().unwrap();
+        install(&file, false).unwrap().unwrap().apply().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), format!("{RULE}\n"));
         uninstall(&file).unwrap().unwrap().apply().unwrap();
         assert!(!file.exists());
@@ -305,8 +329,8 @@ mod tests {
     #[test]
     fn an_old_rule_is_replaced_where_it_stands() {
         let (_home, file) = home(b"a\n\n<!-- dacq:start v0 -->\nold\n<!-- dacq:end -->\nb\n");
-        assert_eq!(state(&file).unwrap(), State::Outdated);
-        let edit = install(&file).unwrap().unwrap();
+        assert_eq!(state(&file, false).unwrap(), State::Outdated);
+        let edit = install(&file, false).unwrap().unwrap();
         let diff = edit.diff();
         assert!(diff.starts_with("- <!-- dacq:start v0 -->\n- old\n"));
         assert!(diff.contains("\n+     dacq run -- npm test\n"));
@@ -320,9 +344,29 @@ mod tests {
     }
 
     #[test]
+    fn the_part_about_offloading_comes_and_goes() {
+        let (_home, file) = home(b"mine\r\n");
+        install(&file, false).unwrap().unwrap().apply().unwrap();
+        let without = fs::read_to_string(&file).unwrap();
+        assert!(!without.contains("--offload"));
+
+        assert_eq!(state(&file, true).unwrap(), State::Outdated);
+        install(&file, true).unwrap().unwrap().apply().unwrap();
+        assert_eq!(state(&file, true).unwrap(), State::Current);
+        let with = fs::read_to_string(&file).unwrap();
+        let added = format!("{OFFLOAD}{LAST}").replace('\n', "\r\n");
+        assert_eq!(with.replacen(&added, LAST, 1), without);
+        assert_ne!(with, without);
+
+        assert_eq!(state(&file, false).unwrap(), State::Outdated);
+        uninstall(&file).unwrap().unwrap().apply().unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"mine\r\n");
+    }
+
+    #[test]
     fn text_added_after_the_rule_keeps_its_own_line() {
         let (_home, file) = home(b"a");
-        install(&file).unwrap().unwrap().apply().unwrap();
+        install(&file, false).unwrap().unwrap().apply().unwrap();
         let mut text = fs::read(&file).unwrap();
         text.extend(b"b\n");
         fs::write(&file, text).unwrap();
@@ -341,7 +385,7 @@ mod tests {
             (b"\xff\xfe#\0", "UTF-16"),
         ] {
             let (_home, file) = home(text);
-            for r in [install(&file), uninstall(&file)] {
+            for r in [install(&file, false), uninstall(&file)] {
                 let e = format!("{:#}", r.unwrap_err());
                 assert!(e.contains(want) && e.contains("CLAUDE.md"), "{e}");
             }
@@ -357,7 +401,7 @@ mod tests {
             fs::set_permissions(&file, p).unwrap();
         };
         set(true);
-        let e = install(&file).unwrap().unwrap().apply().unwrap_err();
+        let e = install(&file, false).unwrap().unwrap().apply().unwrap_err();
         assert!(e.to_string().contains("read-only"));
         assert_eq!(fs::read(&file).unwrap(), b"mine\n");
         set(false); // or Windows cannot delete it
@@ -374,7 +418,7 @@ mod tests {
         fs::write(&real, "mine\n").unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&real, &link).unwrap();
-        install(&link).unwrap().unwrap().apply().unwrap();
+        install(&link, false).unwrap().unwrap().apply().unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert!(fs::read_to_string(&real).unwrap().contains(START));
         let mode = fs::metadata(&real).unwrap().permissions().mode();
@@ -388,7 +432,7 @@ mod tests {
 
         // A link to nowhere is not ours to replace.
         fs::remove_file(&real).unwrap();
-        assert!(install(&link).unwrap().unwrap().apply().is_err());
+        assert!(install(&link, false).unwrap().unwrap().apply().is_err());
         assert!(link.is_symlink());
     }
 }

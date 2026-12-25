@@ -7,11 +7,11 @@ use lexopt::prelude::*;
 
 use super::show;
 use crate::{
-    config::Paths,
+    config::{Config, Paths},
     setup::agents::{self, Edit, State},
 };
 
-type Plan = fn(&Path) -> Result<Option<Edit>>;
+type Plan = fn(&Path, bool) -> Result<Option<Edit>>;
 
 const HELP: &str = "\
 Adds a short rule about dacq to the global instructions of the coding agents
@@ -23,6 +23,9 @@ rest of each file stays as it is.
   dacq agents status                  show where it is
 
   --dry-run   show the change without making it
+
+With `offload = true` under [agents] in config.toml, the rule also says when to
+use --offload.
 ";
 
 pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
@@ -40,12 +43,15 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
     }
     let change: Option<(Plan, &str)> = match action.as_deref() {
         Some("install") => Some((agents::install, "added")),
-        Some("uninstall") => Some((agents::uninstall, "removed")),
+        Some("uninstall") => Some((|file, _| agents::uninstall(file), "removed")),
         Some("status") => None,
         _ => bail!("say what to do: `dacq agents install`, `uninstall` or `status`"),
     };
+    let paths = Paths::find()?;
+    // Removing the rule must work whatever the settings are.
+    let offload = action.as_deref() != Some("uninstall") && Config::load(&paths)?.agents.offload;
     // With DACQ_HOME, the agents' files are looked for under it too, so that tests stay off real ones.
-    let home = match Paths::find()?.home {
+    let home = match paths.home {
         Some(h) => h,
         None => std::env::home_dir().context("cannot find the home directory")?,
     };
@@ -58,12 +64,12 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
             continue;
         };
         let result = match change {
-            None => agents::state(file).map(|s| match s {
+            None => agents::state(file, offload).map(|s| match s {
                 State::Absent => "no rule; `dacq agents install` adds it".into(),
                 State::Outdated => "old rule; `dacq agents install` updates it".into(),
                 State::Current => "has the rule".into(),
             }),
-            Some((plan, done)) => plan(file).and_then(|edit| match edit {
+            Some((plan, done)) => plan(file, offload).and_then(|edit| match edit {
                 None => Ok("nothing to do".into()),
                 Some(edit) if dry_run => Ok(format!("would change\n{}", edit.diff().trim_end())),
                 Some(edit) => edit.apply().map(|()| done.into()),

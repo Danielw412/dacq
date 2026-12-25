@@ -16,6 +16,7 @@ use dacq::{
     config::Paths,
     ipc, proc,
     proto::{Event, Fleet, Job, JobSpec, Reply, Report, Request, State},
+    store::Record,
     wire::{Kind, Reader, Writer},
 };
 use tokio::{
@@ -167,6 +168,22 @@ impl Daemon {
         self.process.wait().unwrap();
         self.process = dacq_daemon(self.home.path()).spawn().unwrap();
         self.up().await;
+    }
+
+    /// Waits until this many running jobs are on disk, where the next daemon finds them. On a busy disk
+    /// that takes a while.
+    async fn saved(&self, count: usize) {
+        let file = self.paths().state.join("live.json");
+        let start = Instant::now();
+        loop {
+            let text = std::fs::read(&file).unwrap_or_default();
+            let records: Vec<Record> = serde_json::from_slice(&text).unwrap_or_default();
+            if records.iter().filter(|r| r.job.tree.is_some()).count() == count {
+                return;
+            }
+            assert!(start.elapsed() < SOON, "{count} on disk, not {records:?}");
+            sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&self, request: Request) -> T {
@@ -403,15 +420,13 @@ fn a_crashed_daemon_is_replaced() {
         let our_tree = d.tree().await;
         let mut client = d.client();
         let their_tree = d.tree().await;
-        // Until both are on disk.
         let running = async |d: &Daemon| {
             let jobs: Vec<Job> = d.ask(Request::Jobs).await;
             jobs.into_iter()
                 .filter(|j| j.tree.is_some() && j.state == State::Running)
                 .count()
         };
-        while running(&d).await < 2 {}
-        sleep(Duration::from_millis(200)).await;
+        d.saved(2).await;
 
         d.crash().await;
         dead(&our_tree).await;
@@ -592,7 +607,7 @@ fn clients_survive_a_new_daemon() {
         let waits = d.job(&["run"], "print").spawn().unwrap();
         d.until(1, State::Queued).await;
         d.until(1, State::Running).await;
-        sleep(Duration::from_millis(200)).await; // until it is on disk
+        d.saved(1).await;
         d.crash().await;
         // The one that waits has dialled again, and still waits for the one that runs.
         d.until(1, State::Queued).await;

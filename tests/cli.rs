@@ -121,6 +121,22 @@ fn agents_get_the_rule_under_dacq_home() {
     assert!(out(&home.dacq(&["agents", "uninstall"])).contains("removed"));
     assert_eq!(fs::read(&file).unwrap(), b"Be kind.\r\n");
 
+    // The settings decide what the rule says, but nothing keeps it from being removed.
+    let config = dacq::config::Paths::under(home.0.path()).config_file();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    home.dacq(&["agents", "install"]);
+    fs::write(&config, "[agents]\noffload = true\n").unwrap();
+    assert!(out(&home.dacq(&["agents", "status"])).contains("old rule"));
+    home.dacq(&["agents", "install"]);
+    assert!(out(&home.dacq(&["agents", "status"])).contains("has the rule"));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("dacq run --offload -- npm test"));
+    fs::write(&config, "nonsense").unwrap();
+    assert_eq!(home.dacq(&["agents", "install"]).status.code(), Some(125));
+    assert!(out(&home.dacq(&["agents", "uninstall"])).contains("removed"));
+    assert_eq!(fs::read(&file).unwrap(), b"Be kind.\r\n");
+    fs::remove_file(&config).unwrap();
+
     fs::write(&file, "<!-- dacq:start -->").unwrap();
     let broken = home.dacq(&["agents", "install"]);
     assert_eq!(broken.status.code(), Some(1));

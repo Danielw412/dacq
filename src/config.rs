@@ -19,6 +19,7 @@ pub struct Config {
     pub queue: Queue,
     pub fleet: Fleet,
     pub workspace: Workspace,
+    pub agents: Agents,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -79,6 +80,13 @@ pub struct Fleet {
 pub struct Workspace {
     pub trees_per_repo: u32,
     pub max_cache: Size,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Agents {
+    /// The rule for coding agents also tells them when to use `--offload`.
+    pub offload: bool,
 }
 
 impl Default for Node {
