@@ -30,7 +30,8 @@ pub type Input = Box<dyn AsyncWrite + Send + Unpin>;
 pub type Output = Box<dyn AsyncRead + Send + Unpin>;
 
 impl Process {
-    /// Fails if the command cannot be found or started. Nothing is left running then.
+    /// Fails if the command cannot be found or started. Nothing is left running then. Call it inside the
+    /// runtime.
     pub fn start(spec: Spec) -> io::Result<Process> {
         os::Process::start(spec).map(Process)
     }
@@ -77,7 +78,8 @@ impl Process {
 }
 
 /// Whether any process of a tree started earlier, perhaps by another dacq process, still runs.
-/// A reused PID counts as not alive.
+/// A reused PID counts as not alive. So does a tree in a sandbox with PIDs of its own, seen from outside:
+/// false is no proof that a job has ended while its client is still connected.
 pub fn alive(tree: TreeRef) -> bool {
     os::alive(tree)
 }

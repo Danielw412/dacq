@@ -9,17 +9,29 @@ mod os;
 
 /// Takes readings. CPU idle covers the time since the previous one, so keep one Sampler and use it
 /// regularly. A reading costs well under a millisecond of CPU and starts no process.
-#[derive(Default)]
-pub struct Sampler(os::Sampler);
+pub struct Sampler {
+    os: os::Sampler,
+    /// Asking takes longer than the rest of a reading on Linux, and it does not change.
+    cpus: u32,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Sampler {
+            os: Default::default(),
+            cpus: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+        }
+    }
+}
 
 impl Sampler {
     /// Never fails: what cannot be read is None, and the scheduler then goes by slots alone.
     pub fn sample(&mut self) -> Metrics {
         let mut m = Metrics {
-            cpus: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+            cpus: self.cpus,
             ..Metrics::default()
         };
-        self.0.read(&mut m);
+        self.os.read(&mut m);
         m
     }
 }
