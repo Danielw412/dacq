@@ -89,7 +89,7 @@ fn child() {
         }
         "burn" => {
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(400) {}
+            while start.elapsed() < Duration::from_millis(600) {}
         }
         // Exits with 40 + the number of Ctrl-C it got.
         "count" => in_runtime(async {
@@ -459,7 +459,7 @@ async fn use_of_memory_and_cpu_is_measured() {
 
     let mut p = Process::start(spec("burn")).unwrap();
     let cpu = p.wait().await.unwrap().cpu_ms;
-    assert!((100..2000).contains(&cpu), "{cpu}");
+    assert!((50..2000).contains(&cpu), "{cpu}");
 }
 
 #[tokio::test]

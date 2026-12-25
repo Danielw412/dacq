@@ -114,10 +114,14 @@ makes it testable, so keep it that way.
 
 Killing a job kills the whole tree. Nothing survives a cancel, a time limit or a dead client.
 
-- **Linux:** own process group, `PR_SET_PDEATHSIG` on the direct child (it follows the thread that
-  started it; dacq has one), SIGTERM then SIGKILL after
-  10 s. If the caller is in the foreground of a terminal, hand the terminal over so Ctrl-C and
-  prompts work.
+- **Linux:** each command runs below a *guard*, a fork of dacq that never execs. It is a child subreaper,
+  so `setsid` and double forks do not escape it. `PR_SET_PDEATHSIG` tells it when dacq dies (it follows
+  the thread that started the guard; dacq has one), and it then kills the tree at once, also without a
+  daemon or in a sandbox with PIDs of its own. A cancel is SIGTERM, then SIGKILL after 10 s. Children left
+  behind by a finished command get 0.2 s to finish, then SIGTERM, then SIGKILL after 2 s. The command has
+  its own process group. If the caller is in the foreground of a terminal, hand the terminal over so
+  Ctrl-C and prompts work: at the start if both stdin and stdout are the terminal, else when the command
+  first asks for it, so that `dacq run -- X | less` works. `proc/linux.rs` lists what still escapes.
 - **Windows:** a Job Object with `KILL_ON_JOB_CLOSE`, assigned before the child runs (start suspended).
   Nested jobs are normal: agents run inside Job Objects too. Resolve `.cmd`/`.bat` shims such as
   `npm`, and quote arguments for `cmd.exe` correctly; that is a known injection hazard.
