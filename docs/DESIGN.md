@@ -230,11 +230,27 @@ A remote job runs on an exact copy of the caller's working tree, dirty files inc
 - **Warm trees.** Each worker keeps a few reusable checkouts per repo. Moving one to a new snapshot
   rewrites only changed files, keeping mtimes and ignored files such as `node_modules`, and removes
   untracked leftovers. One job per tree at a time.
+- **Line endings are the repository's** on every worker, whatever git is set to there. `.gitattributes`
+  still counts.
+- **Each tree has a small `.git` of its own**, because many tools ask git about the files around them. HEAD
+  is the caller's commit, without history, and the caller's changes are staged. It is made new for every job.
+- **A tree is reused only if it was given back whole.** A `ready` file says so; a crash or a cancelled
+  setup leaves none, and the tree is thrown away.
 - **Dependencies are native to the worker.** Never copy `node_modules`. Run the setup command (from
   `.dacq.toml`, else detected from the nearest lockfile) only when the lockfile hash changed.
 - Remote paths in output are rewritten to the caller's, including across chunk boundaries.
 - `--pull GLOB` copies matching outputs back, and refuses paths outside the tree.
-- Not supported yet: submodules, Git LFS. Say so and run locally.
+  Patterns are relative to the job's directory. Only files that the job created or changed are sent.
+- Not supported yet: submodules, Git LFS and other filters, nested repositories, SHA-256 repositories. Say
+  so and run locally.
+
+`.dacq.toml` at the root of a repository. All of it is optional, and patterns are relative to the root:
+
+```toml
+setup = "npm ci --legacy-peer-deps"  # shell command; "" for none. Default: what the nearest lockfile needs
+setup_key = ["package-lock.json"]    # files that decide when it runs again. Default: that lockfile
+include = [".env.test"]              # ignored files that jobs need
+```
 
 ## Commands
 
