@@ -1,0 +1,5 @@
+/dacq
+/dacq.exe
+/dist/
+*.test
+*.out
