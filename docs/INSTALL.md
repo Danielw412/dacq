@@ -32,7 +32,9 @@ downloads. Trust in the installer itself depends on GitHub and the repository ma
   binary below. Leave your execution policy in place.
 - Linux installs in `~/.local/bin`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` once
   to your shell's startup file and open a new terminal. The installer leaves shell files alone.
-- The service option restarts an existing service. Check for active jobs before using it.
+- The service option restarts an existing service. If that would cancel jobs, versions after
+  v0.1.0 list them and leave the service as it is. The new binary is installed by then, so
+  run `dacq service install` again when they are done.
   If service setup or the health check fails, the binary stays installed. Resolve the reported
   issue before adding agent instructions.
 
@@ -97,8 +99,10 @@ suites with `dacq run --`” in that project's instructions instead.
 
 ## Update or roll back
 
-1. Check `dacq status`. Wait for jobs to finish, especially submitted and incoming remote
-   jobs, which a service restart can interrupt. Check `dacq service status` for a hub too.
+1. Check `dacq status`. Wait for submitted jobs, jobs from other machines and jobs sent to
+   them with `--offload`: a service restart cancels these. Versions after v0.1.0 refuse to
+   stop the service until then, unless you add `--force`. Check `dacq service status` for a
+   hub too.
 2. Stop a manually started daemon, or run `dacq service uninstall`. On a hub host also
    run `dacq service uninstall hub`. Windows may lock the running executable.
 3. Repeat the installer from the desired [release](https://github.com/Danielw412/dacq/releases).

@@ -1,6 +1,11 @@
 //! One client's connection.
 
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -20,7 +25,7 @@ use super::{
 use crate::{
     cli::VERSION,
     ipc::Duplex,
-    proto::{Event, Job, JobSpec, Reply, Report, Request, State},
+    proto::{Class, Event, Job, JobSpec, Reply, Report, Request, State, now_ms},
     store::{End, LogReader, Project, Record},
     wire::{Frame, Kind, Reader, Writer},
 };
@@ -120,6 +125,7 @@ impl Daemon {
                 c.reply(pause).await
             }
             Request::Resume => c.reply(Ok(self.unpause())).await,
+            Request::Tied => c.reply(Ok(self.tied())).await,
             Request::Jobs => c.reply(Ok(self.jobs())).await,
             Request::Status => c.reply(Ok(self.status())).await,
             Request::Fleet => {
@@ -343,6 +349,7 @@ impl Daemon {
             return c.event(Event::Local { reason }).await;
         };
         let Client { mut r, mut w } = c;
+        let away = self.send_away(&spec);
         let work = async {
             let (tx, mut relay) = mpsc::channel(16);
             // Its own task, so that a slow client does not keep it from talking to the worker. It ends
@@ -352,7 +359,10 @@ impl Daemon {
             let done = loop {
                 select! {
                     biased;
-                    Some(news) = relay.recv() => pass_on(&mut w, news).await?,
+                    Some(news) = relay.recv() => {
+                        note(&mut lock(&away), &news);
+                        pass_on(&mut w, news).await?;
+                    }
                     Some(done) = run.join_next() => break done,
                 }
             };
@@ -379,6 +389,18 @@ impl Daemon {
             sent = work => sent,
             _ = r.next() => Ok(()),
         }
+    }
+
+    /// Lists a job as sent away for as long as the caller keeps it.
+    fn send_away(&self, spec: &JobSpec) -> Arc<Mutex<Job>> {
+        let class = spec.class.unwrap_or(Class::Heavy);
+        // The worker gives it its ID.
+        let job = Job::new("-".into(), class, shown(spec.clone()));
+        let job = Arc::new(Mutex::new(job));
+        let away = &mut lock(&self.queue).away;
+        away.retain(|j| j.strong_count() > 0);
+        away.push(Arc::downgrade(&job));
+        job
     }
 
     /// Opens a job's output. The channel says how far it reaches, and closes when that is final.
@@ -489,6 +511,28 @@ async fn write_output<S: Duplex>(w: &mut Writer<WriteHalf<S>>, output: &Output) 
     match output {
         Output::Stdout(b) => w.bytes(Kind::Stdout, b).await,
         Output::Stderr(b) => w.bytes(Kind::Stderr, b).await,
+    }
+}
+
+/// Keeps up with a job on another machine.
+fn note(job: &mut Job, news: &Relay) {
+    match news {
+        Relay::Event(Event::Queued {
+            id,
+            position,
+            reason,
+        }) => {
+            job.id.clone_from(id);
+            (job.position, job.reason) = (Some(*position), Some(reason.clone()));
+        }
+        Relay::Event(Event::Started { id, node }) => {
+            job.id.clone_from(id);
+            (job.position, job.reason) = (None, None);
+            job.state = State::Running;
+            job.started_ms = Some(now_ms());
+            job.node = Some(node.clone());
+        }
+        _ => {}
     }
 }
 

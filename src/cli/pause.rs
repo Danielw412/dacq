@@ -73,7 +73,7 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
     };
     let (mut left, _) = others().await?;
     if wait && left > 0 {
-        say(format_args!("paused; waiting for {} to end", jobs(left)));
+        say(format_args!("paused; waiting for {} to end", count(left)));
         while left > 0 {
             sleep(LOOK_EVERY).await;
             let (n, paused) = others().await?;
@@ -130,7 +130,7 @@ fn running(jobs: &[Job], allowed: Option<&String>, own: Option<&str>) -> usize {
     others.count()
 }
 
-fn jobs(n: usize) -> String {
+pub fn count(n: usize) -> String {
     match n {
         1 => "1 job".into(),
         n => format!("{n} jobs"),

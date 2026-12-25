@@ -136,6 +136,11 @@ impl Client {
         self.ask(Request::Resume).await
     }
 
+    /// Jobs that end if the daemon stops.
+    pub async fn tied(self) -> Result<Vec<Job>> {
+        self.ask(Request::Tied).await
+    }
+
     pub async fn status(self) -> Result<NodeStatus> {
         self.ask(Request::Status).await
     }
@@ -284,25 +289,44 @@ pub mod fake {
 
     /// A running heavy job, to change where a test needs something else.
     pub fn job(id: &str, command: &str) -> Job {
+        let spec = JobSpec {
+            argv: command.split(' ').map(String::from).collect(),
+            dir: "/home/me/shop".into(),
+            ..JobSpec::default()
+        };
         Job {
-            id: id.into(),
-            spec: JobSpec {
-                argv: command.split(' ').map(String::from).collect(),
-                dir: "/home/me/shop".into(),
-                ..JobSpec::default()
-            },
             state: crate::proto::State::Running,
-            class: crate::proto::Class::Heavy,
             budget: 1 << 30,
-            position: None,
-            reason: None,
-            origin: None,
-            node: None,
-            tree: None,
             created_ms: 0,
             started_ms: Some(0),
-            ended_ms: None,
-            outcome: None,
+            ..Job::new(id.into(), crate::proto::Class::Heavy, spec)
+        }
+    }
+
+    pub fn node(name: &str, jobs: Vec<Job>) -> NodeStatus {
+        NodeStatus {
+            name: name.into(),
+            version: "0.1.0".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            tools: vec![],
+            accept_remote: false,
+            addr: None,
+            heavy_slots: 2,
+            light_slots: 4,
+            heavy_used: 1,
+            light_used: 0,
+            metrics: crate::proto::Metrics {
+                cpus: 8,
+                cpu_idle: Some(77.0),
+                mem_total: Some(32 << 30),
+                mem_available: Some(3 << 29),
+                mem_pressure: None,
+                temp: Some(61.6),
+            },
+            jobs,
+            warm_repos: vec![],
+            paused: None,
         }
     }
 }

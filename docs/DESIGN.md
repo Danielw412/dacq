@@ -158,7 +158,9 @@ jobs. A caller's environment is never stored or shown.
 
 After a restart the daemon must not over-admit: it re-adopts live trees from its state and marks dead ones
 `lost`. Until that is done it admits nothing. A daemon that is told to stop ends the jobs it runs itself
-and closes every connection; clients' jobs go on, and count in the next daemon.
+and closes every connection; clients' jobs go on, and count in the next daemon. `Tied` asks which jobs
+would end: its own, among them those of other nodes, and those it has sent away, since a closed connection
+cancels them.
 
 Learned budgets and classes are per command and repository, whichever worktree it runs in. Runs that
 failed may have stopped early: without a good one they never lower a budget, and only good ones count
@@ -291,7 +293,10 @@ it also says when to use `--offload`; run `dacq agents install` after changing t
 `dacq service install|uninstall|status [hub]` manages what starts at login: this machine's daemon, or with
 `hub` the fleet's hub, which runs on Linux only for now. On Linux these are two systemd user units,
 `dacq.service` and `dacq-hub.service`. systemd starts either again after every failure and never gives up,
-because the reason may pass by itself: at boot, the hub can be there before Tailscale.
+because the reason may pass by itself: at boot, the hub can be there before Tailscale. Installing or
+uninstalling the daemon's service stops the daemon. If that would cancel jobs, both list them, change
+nothing and exit 125; `--force` goes on anyway. A daemon that does not answer is not stopped either, and
+one that does not know `Tied` counts all its jobs. The hub has no jobs, so it is not asked.
 
 ## Files
 

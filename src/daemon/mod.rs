@@ -152,6 +152,8 @@ pub struct Daemon {
 struct Line {
     sched: Scheduler,
     live: HashMap<String, Live>,
+    /// Jobs that this daemon has sent away. Each belongs to the connection of its client.
+    away: Vec<Weak<Mutex<Job>>>,
     /// Oldest first.
     finished: VecDeque<Job>,
     learned: Learned,
@@ -296,6 +298,7 @@ impl Daemon {
             queue: Mutex::new(Line {
                 sched: Scheduler::new(config.queue.clone()),
                 live: HashMap::new(),
+                away: Vec::new(),
                 finished: VecDeque::new(),
                 learned: Learned::default(),
                 metrics: Metrics::default(),
@@ -515,22 +518,11 @@ impl Daemon {
             Class::Light => limits.light_mem.0,
         };
         let job_now = Job {
-            id: format!("{:08x}", getrandom::u32()?),
-            state: State::Queued,
-            class,
             budget: spec
                 .mem
                 .unwrap_or_else(|| line.learned.budget(&key, default)),
-            position: None,
-            reason: None,
             origin: job.origin,
-            node: None,
-            tree: None,
-            created_ms: now_ms(),
-            started_ms: None,
-            ended_ms: None,
-            outcome: None,
-            spec: shown(spec),
+            ..Job::new(format!("{:08x}", getrandom::u32()?), class, shown(spec))
         };
         line.sched.add(item(&job_now));
         let id = job_now.id.clone();
@@ -768,6 +760,18 @@ impl Daemon {
         let live = line.live.values().map(|l| l.job.borrow().clone());
         let mut jobs: Vec<_> = live.chain(line.finished.iter().cloned()).collect();
         jobs.sort_by_key(|j| std::cmp::Reverse(j.created_ms));
+        fit(&mut jobs, wire::MAX_JSON / 2);
+        jobs
+    }
+
+    /// Jobs that end when this daemon stops, oldest first. The others have a client that carries on.
+    fn tied(&self) -> Vec<Job> {
+        let line = lock(&self.queue);
+        let ours = line.live.values().filter(|l| l.ours);
+        let ours = ours.map(|l| l.job.borrow().clone());
+        let away = line.away.iter().filter_map(Weak::upgrade);
+        let mut jobs: Vec<_> = ours.chain(away.map(|j| lock(&j).clone())).collect();
+        jobs.sort_by_key(|j| j.created_ms);
         fit(&mut jobs, wire::MAX_JSON / 2);
         jobs
     }

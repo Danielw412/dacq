@@ -80,13 +80,8 @@ fn render(node: &NodeStatus, finished: &[Job], fleet: Option<&Fleet>, now: u64) 
     if jobs.is_empty() {
         line(&mut out, "Nothing is running or waiting.");
     } else {
-        let rows: Vec<Row> = jobs.iter().map(|j| job_row(j, now)).collect();
         out.push('\n');
-        table(
-            &mut out,
-            ["ID", "STATE", "TIME", "CLASS", "MEM", "PROJECT", "COMMAND"],
-            &rows,
-        );
+        out.push_str(&list(jobs, now));
     }
 
     if let Some(f) = fleet {
@@ -103,6 +98,18 @@ fn render(node: &NodeStatus, finished: &[Job], fleet: Option<&Fleet>, now: u64) 
             &rows,
         );
     }
+    out
+}
+
+/// A table of jobs.
+pub fn list<'a>(jobs: impl IntoIterator<Item = &'a Job>, now: u64) -> String {
+    let rows: Vec<Row> = jobs.into_iter().map(|j| job_row(j, now)).collect();
+    let mut out = String::new();
+    table(
+        &mut out,
+        ["ID", "STATE", "TIME", "CLASS", "MEM", "PROJECT", "COMMAND"],
+        &rows,
+    );
     out
 }
 
@@ -243,38 +250,11 @@ fn clip(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::{
-        client::fake,
-        proto::{Metrics, NodeState, Outcome, Pause},
+        client::fake::{self, node},
+        proto::{NodeState, Outcome, Pause},
     };
 
     const NOW: u64 = 10_000_000;
-
-    fn node(name: &str, jobs: Vec<Job>) -> NodeStatus {
-        NodeStatus {
-            name: name.into(),
-            version: "0.1.0".into(),
-            os: "windows".into(),
-            arch: "x86_64".into(),
-            tools: vec![],
-            accept_remote: false,
-            addr: None,
-            heavy_slots: 2,
-            light_slots: 4,
-            heavy_used: 1,
-            light_used: 0,
-            metrics: Metrics {
-                cpus: 8,
-                cpu_idle: Some(77.0),
-                mem_total: Some(32 << 30),
-                mem_available: Some(3 << 29),
-                mem_pressure: None,
-                temp: Some(61.6),
-            },
-            jobs,
-            warm_repos: vec![],
-            paused: None,
-        }
-    }
 
     #[test]
     fn a_machine_and_its_fleet() {
