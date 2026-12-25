@@ -55,7 +55,8 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
     let mut sampler = Sampler::default();
     sampler.sample();
     // CPU use is a difference between two readings.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Well above the shortest time that the CPU can be judged by, a fifth of a second.
+    tokio::time::sleep(Duration::from_millis(400)).await;
     let metrics = sampler.sample();
 
     let mut checks = vec![

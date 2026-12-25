@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use super::{Service, Status};
+use crate::config::runtime_dir;
 
 pub fn install(service: Service, exe: &Path) -> Result<()> {
     let (unit, file) = (unit_name(service), unit_file(service)?);
@@ -52,8 +53,8 @@ pub fn uninstall(service: Service) -> Result<()> {
 pub fn status(service: Service) -> Result<Status> {
     Ok(Status {
         installed: unit_file(service)?.exists(),
-        running: Command::new("systemctl")
-            .args(["--user", "--quiet", "is-active", unit_name(service)])
+        running: user_systemctl()
+            .args(["--quiet", "is-active", unit_name(service)])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -130,12 +131,19 @@ fn quote(word: &str) -> Result<String> {
     Ok(format!("\"{}\"", word.replace('%', "%%")))
 }
 
+/// Without this variable systemctl does not find the user's service manager, and agents may run us in an
+/// environment that lacks it.
+fn user_systemctl() -> Command {
+    let mut cmd = Command::new("systemctl");
+    cmd.arg("--user");
+    if let Some(dir) = runtime_dir(env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)) {
+        cmd.env("XDG_RUNTIME_DIR", dir);
+    }
+    cmd
+}
+
 fn systemctl(args: &[&str]) -> Result<()> {
-    let out = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .stdin(Stdio::null())
-        .output();
+    let out = user_systemctl().args(args).stdin(Stdio::null()).output();
     let out = match out {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             bail!("this machine has no systemd; run `dacq daemon` or `dacq hub` yourself")

@@ -304,7 +304,7 @@ fn var(name: &str) -> Option<PathBuf> {
 /// The daemon runs as a service, which always has XDG_RUNTIME_DIR. A client in an agent's cleaned up
 /// environment may not, and must still look for the socket in the same place.
 #[cfg(unix)]
-fn runtime_dir(set: Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn runtime_dir(set: Option<PathBuf>) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     set.or_else(|| {
         let uid = std::fs::metadata("/proc/self").ok()?.uid();
