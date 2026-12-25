@@ -303,10 +303,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::under(dir.path());
         let _listener = Listener::bind(&paths).await.unwrap();
-        // icacls does not read pipes, .NET does.
+        // icacls does not read pipes, .NET does. Not as SDDL, which abbreviates some users.
         let script = format!(
             "$c = New-Object IO.Pipes.NamedPipeClientStream('.', '{}', 'InOut'); $c.Connect(5000); \
-             $c.GetAccessControl().GetSecurityDescriptorSddlForm('Owner,Access')",
+             $a = $c.GetAccessControl(); $sid = [Security.Principal.SecurityIdentifier]; \
+             $a.GetOwner($sid).Value; $a.GetAccessRules($true, $true, $sid) | ForEach-Object {{ \
+             $_.IdentityReference.Value + ' ' + $_.AccessControlType }}",
             endpoint(&paths).trim_start_matches(r"\\.\pipe\")
         );
         let out = tokio::process::Command::new("powershell")
@@ -316,7 +318,8 @@ mod tests {
             .unwrap();
         let sid = user_sid().unwrap();
         let got = String::from_utf8_lossy(&out.stdout);
-        // FA is all access, which GA becomes on a pipe.
-        assert_eq!(got.trim(), format!("O:{sid}D:P(A;;FA;;;{sid})"), "{out:?}");
+        let got: Vec<_> = got.lines().collect();
+        let only = format!("{sid} Allow");
+        assert_eq!(got, [sid, only], "{out:?}");
     }
 }
