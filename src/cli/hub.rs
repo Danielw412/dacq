@@ -7,6 +7,8 @@ const HELP: &str = "\
 dacq hub places jobs for all machines of the fleet. Run it on one machine that is always on. It listens
 only on that machine's Tailscale address, which it prints. Set `fleet.hub` to that address on every
 machine. (On the hub itself its short name will not do: it often means 127.0.1.1.)
+
+`dacq service install hub` starts it at every login.
 ";
 
 pub async fn main(mut args: lexopt::Parser) -> anyhow::Result<i32> {

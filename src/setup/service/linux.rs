@@ -2,16 +2,16 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 
-use super::Status;
+use super::{Service, Status};
 
-const UNIT: &str = "dacq.service";
-
-pub fn install(exe: &Path) -> Result<()> {
-    let file = unit_file()?;
+pub fn install(service: Service, exe: &Path) -> Result<()> {
+    let (unit, file) = (unit_name(service), unit_file(service)?);
     // The service manager does not read the shell's profile. Remote jobs run with the daemon's PATH, and
     // it must find the same config as the clients.
     let vars = ["PATH", "DACQ_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
@@ -19,31 +19,41 @@ pub fn install(exe: &Path) -> Result<()> {
         .into_iter()
         .filter_map(|name| Some((name, env::var(name).ok()?)))
         .collect();
-    let text = unit(exe, &env)?;
+    let text = unit_text(service, exe, &env)?;
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
     fs::write(&file, text).with_context(|| format!("cannot write {}", file.display()))?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", UNIT])?;
-    systemctl(&["restart", UNIT])
+    systemctl(&["enable", unit])?;
+    systemctl(&["restart", unit])?;
+    // systemctl is content once the program has started. One that cannot work exits right after that.
+    thread::sleep(Duration::from_millis(500));
+    if !status(service)?.running {
+        let name = service.name();
+        bail!(
+            "installed, but the {name} did not start; run `dacq {name}` to see why. \
+             systemd keeps trying"
+        );
+    }
+    Ok(())
 }
 
-pub fn uninstall() -> Result<()> {
-    let file = unit_file()?;
+pub fn uninstall(service: Service) -> Result<()> {
+    let file = unit_file(service)?;
     if !file.exists() {
         return Ok(());
     }
-    systemctl(&["disable", "--now", UNIT])?;
+    systemctl(&["disable", "--now", unit_name(service)])?;
     fs::remove_file(&file).with_context(|| format!("cannot remove {}", file.display()))?;
     systemctl(&["daemon-reload"])
 }
 
-pub fn status() -> Result<Status> {
+pub fn status(service: Service) -> Result<Status> {
     Ok(Status {
-        installed: unit_file()?.exists(),
+        installed: unit_file(service)?.exists(),
         running: Command::new("systemctl")
-            .args(["--user", "--quiet", "is-active", UNIT])
+            .args(["--user", "--quiet", "is-active", unit_name(service)])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -51,18 +61,29 @@ pub fn status() -> Result<Status> {
     })
 }
 
-fn unit_file() -> Result<PathBuf> {
+fn unit_name(service: Service) -> &'static str {
+    match service {
+        Service::Daemon => "dacq.service",
+        Service::Hub => "dacq-hub.service",
+    }
+}
+
+fn unit_file(service: Service) -> Result<PathBuf> {
     let config = match env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => dir.into(),
         None => Path::new(&env::var_os("HOME").context("HOME is not set")?).join(".config"),
     };
-    Ok(config.join("systemd/user").join(UNIT))
+    Ok(config.join("systemd/user").join(unit_name(service)))
 }
 
 /// Clients run their commands themselves, outside this unit, so stopping it cannot touch those. With
 /// KillMode=mixed the daemon gets to end its own jobs politely, and only then is the rest killed.
-/// Without OOMPolicy=continue, one of its jobs running out of memory would take the daemon down.
-fn unit(exe: &Path, env: &[(&str, String)]) -> Result<String> {
+/// Without OOMPolicy=continue, one of its jobs running out of memory would take the daemon down. The hub
+/// has no jobs, so all that makes no difference there.
+///
+/// Without StartLimitIntervalSec=0, systemd gives up for good after a few quick failures. But the reason
+/// may pass by itself: at boot, for example, the hub can be there before Tailscale.
+fn unit_text(service: Service, exe: &Path, env: &[(&str, String)]) -> Result<String> {
     let exe = exe.to_str().context("the path of dacq is not UTF-8")?;
     if exe.contains(['"', '\'', '\\']) {
         bail!("systemd cannot run {exe}: move dacq to a path without quotes and backslashes");
@@ -72,16 +93,24 @@ fn unit(exe: &Path, env: &[(&str, String)]) -> Result<String> {
     for (name, value) in env {
         vars += &format!("Environment={}\n", quote(&format!("{name}={value}"))?);
     }
+    let name = service.name();
+    let restart_after = match service {
+        // Clients wait 5 s for a daemon that is gone, and then run their commands unqueued.
+        Service::Daemon => 2,
+        // Without Tailscale this goes on for long, and every try writes to the journal.
+        Service::Hub => 10,
+    };
     Ok(format!(
         "\
 # Written by `dacq service install`, which will overwrite changes.
 [Unit]
-Description=dacq job queue
+Description=dacq {name}
+StartLimitIntervalSec=0
 
 [Service]
-ExecStart={exe} daemon
+ExecStart={exe} {name}
 {vars}Restart=on-failure
-RestartSec=2
+RestartSec={restart_after}
 KillMode=mixed
 TimeoutStopSec=20
 OOMPolicy=continue
@@ -109,7 +138,7 @@ fn systemctl(args: &[&str]) -> Result<()> {
         .output();
     let out = match out {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            bail!("this machine has no systemd; run `dacq daemon` yourself")
+            bail!("this machine has no systemd; run `dacq daemon` or `dacq hub` yourself")
         }
         out => out.context("cannot run systemctl")?,
     };
@@ -127,18 +156,26 @@ mod tests {
     #[test]
     fn what_the_unit_says() {
         let env = [("PATH", "/a \"b\"/bin:/50%/bin".to_string())];
-        let text = unit(Path::new("/opt/my 50%/dacq"), &env).unwrap();
-        for line in [
-            r#"ExecStart="/opt/my 50%%/dacq" daemon"#,
-            r#"Environment="PATH=/a \"b\"/bin:/50%%/bin""#,
-            "KillMode=mixed",
-            "OOMPolicy=continue",
-            "WantedBy=default.target",
+        for (service, start) in [
+            (Service::Daemon, r#"ExecStart="/opt/my 50%%/dacq" daemon"#),
+            (Service::Hub, r#"ExecStart="/opt/my 50%%/dacq" hub"#),
         ] {
-            assert!(text.lines().any(|l| l == line), "{line} is not in\n{text}");
+            let text = unit_text(service, Path::new("/opt/my 50%/dacq"), &env).unwrap();
+            for line in [
+                start,
+                r#"Environment="PATH=/a \"b\"/bin:/50%%/bin""#,
+                "Restart=on-failure",
+                "StartLimitIntervalSec=0",
+                "KillMode=mixed",
+                "OOMPolicy=continue",
+                "WantedBy=default.target",
+            ] {
+                assert!(text.lines().any(|l| l == line), "{line} is not in\n{text}");
+            }
         }
-        assert!(unit(Path::new("/a\nExecStartPre=/evil"), &[]).is_err());
-        assert!(unit(Path::new("/it's/dacq"), &[]).is_err());
+        for exe in ["/a\nExecStartPre=/evil", "/it's/dacq"] {
+            assert!(unit_text(Service::Daemon, Path::new(exe), &[]).is_err());
+        }
     }
 
     /// systemd itself reads the unit, without installing it.
@@ -147,17 +184,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("my 50% dacq");
         fs::copy("/bin/true", &exe).unwrap();
-        let file = dir.path().join(UNIT);
         let env = [("PATH", "/a \"b\"/bin:/50%/bin".to_string())];
-        fs::write(&file, unit(&exe, &env).unwrap()).unwrap();
-        let out = Command::new("systemd-analyze")
-            .args(["verify", "--user", "--man=no"])
-            .arg(&file)
-            .output();
-        let Ok(out) = out else {
-            return; // no systemd here
-        };
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!said.contains(UNIT), "{said}");
+        for service in [Service::Daemon, Service::Hub] {
+            let file = dir.path().join(unit_name(service));
+            fs::write(&file, unit_text(service, &exe, &env).unwrap()).unwrap();
+            let out = Command::new("systemd-analyze")
+                .args(["verify", "--user", "--man=no"])
+                .arg(&file)
+                .output();
+            let Ok(out) = out else {
+                return; // no systemd here
+            };
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains(unit_name(service)), "{said}");
+        }
     }
 }
