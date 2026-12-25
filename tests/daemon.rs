@@ -40,6 +40,12 @@ fn child() {
             eprint!("[err]");
             exit(7)
         }
+        // Reads a file of its directory and leaves another.
+        "work" => {
+            print!("[{}]", std::fs::read_to_string("note.txt").unwrap());
+            std::fs::write("result.txt", "made there").unwrap();
+            exit(0)
+        }
         // Until the test closes the connection.
         "hold" => {
             let _ = check_in().read(&mut [0]);
@@ -610,7 +616,6 @@ impl Drop for Hub {
 }
 
 #[test]
-#[ignore = "a worker cannot join before the workspace package is there"]
 fn two_daemons_and_a_hub() {
     run(async {
         let home = tempfile::tempdir().unwrap();
@@ -671,6 +676,36 @@ fn two_daemons_and_a_hub() {
         assert!(err.contains("[err]"), "{err}");
         let sent = here.until(1, State::Exited).await.remove(0);
         assert_eq!(sent.node.as_deref(), Some("there"));
+
+        // From a repository, the job sees the tree as it is, and what it makes comes back.
+        let repo = here.home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let mut c = Command::new("git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@localhost"]);
+            let done = c.args(args).current_dir(&repo).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("note.txt"), "committed").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(repo.join("note.txt"), "not committed").unwrap();
+        let flags = [
+            "run",
+            "--offload",
+            "--where",
+            "node=there",
+            "--pull",
+            "result.txt",
+        ];
+        let work = here.job(&flags, "work").current_dir(&repo).spawn().unwrap();
+        let (code, out, err) = ended(work).await;
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("[not committed]"), "{out}");
+        let result = std::fs::read_to_string(repo.join("result.txt")).unwrap();
+        assert_eq!(result, "made there");
+        there.until(2, State::Exited).await;
 
         // A client that dies takes its job on the other machine with it.
         let mut client = remote("tree").spawn().unwrap();
