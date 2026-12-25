@@ -55,6 +55,13 @@ Both paths use `proc`.
    process tree is gone, and kills the tree if it is still alive after 5 s. If `Started` never came, it
    releases at once.
 
+`dacq cancel` on a running lease sends `Cancelled` to the client, which kills its own tree, reports
+`Finished` and exits 130. The daemon steps in only if `Finished` has not come after 15 s.
+
+If the connection drops while the client is still queued, the client redials for 5 s before it runs the
+command unqueued, so that a daemon restart does not start the whole line at once. A daemon listens before
+it does anything slow.
+
 ### Waiting longer than a tool timeout
 
 Agents' tools time out. With `--max-wait D`, a client that is still queued after D exits **75**. Its
@@ -153,6 +160,10 @@ Placement is a pure function of fleet state and request. Filter by requirements 
 free memory, `accept_remote`), then prefer: a free slot, then a warm repo, then the most headroom, then
 the lowest name. Prefer local when local could start now. Placed jobs count against a node until its
 next heartbeat reports them, so a burst does not all land on one machine.
+
+`--max-wait` covers the global queue too. When it passes, the daemon withdraws the job and answers
+`Local`; the client then takes a lease with no wait left, and exits 75 if there is no room. Only the side
+that placed the job can tell whether it started, so the client never decides this by hanging up.
 
 Failures: hub unreachable, or worker lost **before** the command started: run locally. Worker lost
 **after** it started: exit 76. Never silently run a command twice.

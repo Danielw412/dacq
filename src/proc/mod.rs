@@ -63,7 +63,9 @@ impl Process {
         self.0.rss()
     }
 
-    /// Asks the tree to stop, as Ctrl-C would.
+    /// Asks the tree to stop, as Ctrl-C would. For a signal that reached only dacq: a Ctrl-C typed at a
+    /// terminal already reaches the tree by itself (the terminal is handed over on Linux, the console is
+    /// shared on Windows), and the tree must never see one twice. Does nothing on Windows.
     pub fn interrupt(&self) -> io::Result<()> {
         self.0.interrupt()
     }

@@ -128,7 +128,8 @@ pub struct TreeRef {
 /// How a command ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
-    /// 128 + n when signal n ended it on Unix.
+    /// What `dacq run` or `dacq wait` exits with: the command's own code, 128 + n when signal n ended
+    /// it on Unix, or `exit::TIME_LIMIT` or `exit::CANCELLED` when dacq ended it for that reason.
     pub code: i32,
     /// Highest resident memory of the whole tree.
     pub peak_rss: u64,
@@ -205,8 +206,13 @@ pub enum Request {
     /// Queue a job that the daemon runs. Reply: [`Job`].
     Submit { spec: JobSpec },
     /// Run on another machine if one is free. Replies: [`Event`]s and output frames, ending with
-    /// `Finished`, or `Local`. Closing the connection cancels the job.
-    Offload { spec: JobSpec },
+    /// `Finished`, or `Local`. Closing the connection cancels the job, and the client must not run the
+    /// command itself after that: only `Local` says that it is safe.
+    Offload {
+        spec: JobSpec,
+        /// If the command has not started by then, the daemon withdraws it and replies `Local`.
+        max_wait_ms: Option<u64>,
+    },
     /// Reply: `Vec<Job>`, newest first, finished ones included.
     Jobs,
     /// Reply: [`Job`] once it is final.
@@ -252,6 +258,8 @@ pub enum Event {
         position: u32,
         reason: String,
     },
+    /// While queued, the end. After `Granted`, a request: the client kills its tree, reports
+    /// `Finished`, and exits.
     Cancelled {
         id: String,
     },

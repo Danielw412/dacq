@@ -1,6 +1,6 @@
 //! The per-machine agent: it owns the local queue and answers local clients.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, watch};
@@ -54,7 +54,16 @@ pub struct Prepared {
 pub trait Router: Send + Sync {
     /// Places the job, relays its progress and output, and resolves when it is final. Dropping the
     /// future cancels the job.
-    fn run(&self, spec: JobSpec, relay: mpsc::Sender<Relay>) -> BoxFuture<'_, Result<Routed>>;
+    ///
+    /// If the command has not started after `max_wait`, withdraw it. A job that already reached a
+    /// worker may be starting at that moment, so ask the worker: `Local` only once it confirms that the
+    /// command never started, otherwise carry on as if there were no limit.
+    fn run(
+        &self,
+        spec: JobSpec,
+        max_wait: Option<Duration>,
+        relay: mpsc::Sender<Relay>,
+    ) -> BoxFuture<'_, Result<Routed>>;
     fn fleet(&self) -> BoxFuture<'_, Result<Fleet>>;
 }
 
