@@ -497,10 +497,14 @@ async fn commands_are_found_as_a_shell_would() {
 #[tokio::test]
 async fn low_priority_reaches_the_whole_tree() {
     let dir = tempfile::tempdir().unwrap();
+    let argv = [
+        "cmd",
+        "/c",
+        "powershell -NoProfile -Command (Get-Process -Id $PID).PriorityClass",
+    ];
     let class = |low| {
         let mut s = spec("", dir.path());
-        let script = "powershell -NoProfile -Command (Get-Process -Id $PID).PriorityClass";
-        s.argv = ["cmd", "/c", script].map(OsString::from).to_vec();
+        s.argv = argv.map(OsString::from).to_vec();
         s.low_priority = low;
         s.stdout = Stdio::piped();
         async {
@@ -511,8 +515,11 @@ async fn low_priority_reaches_the_whole_tree() {
             text
         }
     };
-    let (low, normal) = tokio::join!(class(true), class(false));
-    assert_eq!((low.trim(), normal.trim()), ("BelowNormal", "Normal"));
+    let (low, same) = tokio::join!(class(true), class(false));
+    assert_eq!(low.trim(), "BelowNormal");
+    // Not always "Normal": CI runs its tests at a low priority already, and children inherit that.
+    let without_dacq = Command::new(argv[0]).args(&argv[1..]).output().unwrap();
+    assert_eq!(same.as_bytes(), without_dacq.stdout);
 }
 
 /// Prints what one reading costs: `cargo test --test platform_windows -- --nocapture cost`.
