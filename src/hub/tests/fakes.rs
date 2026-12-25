@@ -412,6 +412,7 @@ impl World {
         let repo = home.join("repo").join("sub"); // printed, so with this system's separators
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(home.join("repo/.git")).unwrap();
+        std::fs::write(home.join("repo/.git/HEAD"), "").unwrap();
         std::fs::write(home.join("repo/input"), "").unwrap();
         let machine = Machine {
             queue,

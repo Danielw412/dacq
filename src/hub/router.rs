@@ -146,7 +146,7 @@ impl<'a> Run<'a> {
         ensure!(self.node.hub_up.load(Relaxed), "the hub is away");
         let spec = &self.job.spec;
         let dir = Path::new(&spec.dir);
-        let source = if dir.ancestors().any(|d| d.join(".git").exists()) {
+        let source = if dir.ancestors().any(is_repository) {
             Some(Source::open(dir).await?)
         } else {
             ensure!(
@@ -419,6 +419,13 @@ impl<'a> Run<'a> {
     }
 }
 
+/// Whether git would take it for the root of a working tree. An empty `.git` directory does not count; a
+/// linked worktree has a file of that name.
+fn is_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.is_file() || git.join("HEAD").exists()
+}
+
 /// A pattern as any system reads it.
 fn slashes(pattern: &str) -> String {
     match cfg!(windows) {
@@ -432,4 +439,23 @@ enum End {
     Final,
     /// The worker says so, and why.
     NeverStarted(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_git_directory_is_no_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        assert!(!is_repository(dir.path()));
+        std::fs::create_dir(&git).unwrap();
+        assert!(!is_repository(dir.path()));
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(is_repository(dir.path()));
+        std::fs::remove_dir_all(&git).unwrap();
+        std::fs::write(&git, "gitdir: /elsewhere\n").unwrap();
+        assert!(is_repository(dir.path()));
+    }
 }
