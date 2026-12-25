@@ -364,7 +364,8 @@ fn a_job_that_starts_at_once_is_like_the_command() {
 fn input_reaches_the_command() {
     let home = Home::new();
     let file = home.0.path().join("in.txt");
-    fs::write(&file, "b\na\n").unwrap();
+    // Windows sort.exe can mistake the four bytes b\na\n for UTF-16.
+    fs::write(&file, "b\r\na\r\n").unwrap();
     let mut c = run(&home, &[], "sort", "sort");
     let o = c.stdin(fs::File::open(&file).unwrap()).output().unwrap();
     assert_eq!(out(&o).split_whitespace().collect::<Vec<_>>(), ["a", "b"]);

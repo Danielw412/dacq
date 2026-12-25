@@ -3,8 +3,12 @@ name = "dacq"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Distributed Agent Compute Queue: a small job queue for machines that run several coding agents"
+description = "Queue builds and tests across AI coding agents on Windows and Linux, with optional Tailscale offloading"
 repository = "https://github.com/Danielw412/dacq"
+license = "MIT"
+readme = "README.md"
+keywords = ["job-queue", "coding-agents", "cli", "scheduler", "tailscale"]
+categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [lints.rust]
