@@ -125,6 +125,8 @@ Killing a job kills the whole tree. Nothing survives a cancel, a time limit or a
 - **Windows:** a Job Object with `KILL_ON_JOB_CLOSE`, assigned before the child runs (start suspended).
   Nested jobs are normal: agents run inside Job Objects too. Resolve `.cmd`/`.bat` shims such as
   `npm`, and quote arguments for `cmd.exe` correctly; that is a known injection hazard.
+  A kill is immediate, since Windows can only ask a whole console to stop. A tree's memory is what it has
+  committed: Windows does not overcommit, so that is what runs out.
 - `TreeRef` carries PID and start time, so a reused PID is never signalled.
 - Jobs run at lower CPU priority by default (`nice 5`, `BELOW_NORMAL_PRIORITY_CLASS`).
 
