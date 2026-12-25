@@ -4,6 +4,7 @@ use std::{
     env,
     ffi::OsString,
     future::pending,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, ErrorKind},
     process::Stdio,
     time::Duration,
@@ -15,10 +16,10 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{args::JobArgs, conclude, copy, say, show, span};
+use super::{Copier, args::JobArgs, conclude, say, show, span};
 use crate::{
     client::{self, Client, Error, Lease, Progress},
-    config::{Config, Paths},
+    config::{Config, Paths, Size},
     proc::{self, Process},
     proto::{ENV_JOB, Event, JobSpec, Outcome, Report, exit},
 };
@@ -51,7 +52,7 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// How long a restarting daemon may be away: this many tries, this far apart.
 const REDIALS: u32 = 10;
 const REDIAL_PAUSE: Duration = Duration::from_millis(500);
-/// Bytes of a command line that the daemon gets to show.
+/// Bytes of a command line that a lease carries in full.
 const SHOWN: usize = 4096;
 
 /// What waiting led to.
@@ -210,17 +211,7 @@ async fn wait_in_line(
     deadline: Option<Instant>,
     config: &Config,
 ) -> Result<Turn> {
-    // For a lease it is only shown to people, and tools pass thousands of file names.
-    let mut bytes = 0;
-    let shown = spec.argv.iter().take_while(|a| {
-        bytes += a.len() + 1;
-        bytes <= SHOWN
-    });
-    let shown = shown.count();
-    if shown < spec.argv.len() {
-        spec.argv.truncate(shown);
-        spec.argv.push("...".into());
-    }
+    shorten(&mut spec.argv);
     let mut line = Line::default();
     loop {
         let e = match line.wait(dial, &spec, deadline, config).await {
@@ -235,6 +226,29 @@ async fn wait_in_line(
         line.redials += 1;
         sleep(REDIAL_PAUSE).await;
     }
+}
+
+/// Tools pass thousands of file names, but the daemon needs a lease's command only to show it and to know
+/// a parked one again. For the latter, the last word stands for all that is left out.
+fn shorten(argv: &mut Vec<String>) {
+    let mut bytes = 0;
+    let shown = argv.iter().take_while(|a| {
+        bytes += a.len() + 1;
+        bytes <= SHOWN
+    });
+    let rest = argv.split_off(shown.count());
+    if rest.is_empty() {
+        return;
+    }
+    let size = rest.iter().map(|a| a.len() as u64 + 1).sum();
+    let mut hash = DefaultHasher::new();
+    rest.hash(&mut hash);
+    argv.push(format!(
+        "... {} more, {}, {:016x}",
+        rest.len(),
+        Size(size),
+        hash.finish()
+    ));
 }
 
 fn unqueued(e: &Error) -> Turn {
@@ -341,10 +355,11 @@ async fn offload(client: Client, spec: JobSpec, max_wait: Option<Duration>) -> R
         Err(e) => return Remote::Nowhere(e.to_string()),
     };
     let mut line = Line::default();
+    let mut output = Copier::default();
     loop {
         match job.next().await {
             Ok(Progress::Output(kind, bytes)) => {
-                if copy(kind, &bytes).is_err() {
+                if output.copy(kind, &bytes).is_err() {
                     // Nobody reads the output any more. Closing the connection cancels the job.
                     return Remote::Over(exit::CANCELLED);
                 }
@@ -561,12 +576,42 @@ mod tests {
             let line = format!("eslint{}", " src/some/file.ts".repeat(100_000));
             assert!(lease_id(turn(&line, vec![client]).await).is_some());
             let argv = daemon.await.unwrap();
-            assert_eq!(
-                (argv[0].as_str(), argv.last().unwrap().as_str()),
-                ("eslint", "...")
-            );
-            assert!(argv.join(" ").len() <= SHOWN + 4);
+            assert_eq!(argv[0], "eslint");
+            assert!(argv.join(" ").len() < SHOWN + 64);
         });
+    }
+
+    #[test]
+    fn shortened_commands_stay_different() {
+        let short = |first: &str, last: &str| {
+            let mut argv = vec![first.to_owned()];
+            argv.extend((0..1000).map(|i| format!("src/file{i:04}.ts")));
+            argv.push(last.into());
+            shorten(&mut argv);
+            argv
+        };
+        let a = short("eslint", "a.ts");
+        assert_eq!(a, short("eslint", "a.ts"));
+        // Same beginning, number of words and size.
+        assert_ne!(a, short("eslint", "b.ts"));
+        let last = a.last().unwrap();
+        assert!(
+            last.starts_with("... 7") && last.contains(" more, 1"),
+            "{last}"
+        );
+
+        let mut fits = vec!["npm".to_owned(), "x".repeat(SHOWN - 5)];
+        let same = fits.clone();
+        shorten(&mut fits);
+        assert_eq!(fits, same);
+        let mut script = vec!["bash".to_owned(), "-c".into(), "x".repeat(5000)];
+        shorten(&mut script);
+        assert_eq!(script[..2], ["bash", "-c"]);
+        assert!(
+            script[2].starts_with("... 1 more, 4.9 KB, "),
+            "{}",
+            script[2]
+        );
     }
 
     #[test]

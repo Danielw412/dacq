@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use anyhow::{Context, Result};
 use lexopt::prelude::*;
 
-use super::{connect, copy, show};
+use super::{Copier, connect, show};
 
 const HELP: &str = "\
 Prints a submitted job's output. Output of `dacq run` goes to its own terminal
@@ -33,8 +33,9 @@ pub async fn main(mut p: lexopt::Parser) -> Result<i32> {
     }
     let id = id.context("which job? `dacq status` lists them")?;
     let mut logs = connect().await?.logs(id, follow, tail).await?;
+    let mut output = Copier::default();
     while let Some((kind, bytes)) = logs.next().await? {
-        match copy(kind, &bytes) {
+        match output.copy(kind, &bytes) {
             Err(e) if e.kind() == ErrorKind::BrokenPipe => break,
             r => r?,
         }

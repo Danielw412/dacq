@@ -70,8 +70,9 @@ session reclaims it. A parked ticket never blocks others; it is skipped while no
 it. It expires after `park_ttl` (10 min).
 
 The session is the ID that Claude Code, Codex, OpenCode or Antigravity puts in the environment of the
-commands it runs; without one, command and directory decide. A lease carries at most 4 KB of the command
-line, since the daemon only shows it.
+commands it runs; without one, command and directory decide. A lease carries the first 4 KB of the command
+line. If there is more, a last word such as `... 99200 more, 1.7 MB, 5d41402abc4b2a76` stands for the rest;
+it ends in a hash, so that different commands stay different.
 
 ### Nesting
 

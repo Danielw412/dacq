@@ -32,9 +32,9 @@ until there is room, instead of slowing everything down:
   `dacq run -- bash -c "npm ci && npm test"`.
 - `dacq: job ... is number 2 in line` is normal. Let it wait. Do not cancel it, start it again or run it
   without dacq.
-- Waiting counts towards your tool's time limit. Run the command in the background, or add
-  `--max-wait 60s`. Exit code 75 then means that it has not run yet and keeps its place in line: run
-  exactly the same command again.
+- Run it in the background: waiting and running both count towards your tool's time limit. Only if your
+  tool cannot, add `--max-wait 60s`, which limits the waiting but not the run. Exit code 75 then means
+  that it has not run yet and keeps its place in line: run exactly the same command again.
 - If there is no `dacq` command, run the heavy command without it.
 <!-- dacq:end -->"#;
 

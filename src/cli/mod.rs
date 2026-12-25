@@ -96,27 +96,54 @@ fn say(message: impl Display) {
 
 /// Prints a command's result. A reader that has seen enough, such as `head`, is not a failure.
 fn show(text: &str) -> io::Result<()> {
-    match copy(Kind::Stdout, text.as_bytes()) {
+    match Copier::default().copy(Kind::Stdout, text.as_bytes()) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         r => r,
     }
 }
 
-/// Passes on a job's output as it is.
-fn copy(kind: Kind, bytes: &[u8]) -> io::Result<()> {
-    fn write(mut to: impl Write + IsTerminal, bytes: &[u8]) -> io::Result<()> {
-        if cfg!(windows) && to.is_terminal() {
-            // A Windows console refuses anything that is not UTF-8.
-            to.write_all(String::from_utf8_lossy(bytes).as_bytes())?;
-        } else {
-            to.write_all(bytes)?;
+/// Passes on a job's output as it is, except to a Windows console, which takes nothing but UTF-8.
+#[derive(Default)]
+struct Copier {
+    /// The start of a character whose rest is still to come, for each stream.
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+impl Copier {
+    fn copy(&mut self, kind: Kind, bytes: &[u8]) -> io::Result<()> {
+        fn write(
+            mut to: impl Write + IsTerminal,
+            tail: &mut Vec<u8>,
+            bytes: &[u8],
+        ) -> io::Result<()> {
+            if cfg!(windows) && to.is_terminal() {
+                to.write_all(decode(tail, bytes).as_bytes())?;
+            } else {
+                to.write_all(bytes)?;
+            }
+            to.flush()
         }
-        to.flush()
+        match kind {
+            Kind::Stderr => write(io::stderr().lock(), &mut self.err, bytes),
+            _ => write(io::stdout().lock(), &mut self.out, bytes),
+        }
     }
-    match kind {
-        Kind::Stderr => write(io::stderr().lock(), bytes),
-        _ => write(io::stdout().lock(), bytes),
-    }
+}
+
+/// Reads a chunk of a stream as text. What may be the start of a character stays in `tail` for the next
+/// chunk.
+fn decode(tail: &mut Vec<u8>, bytes: &[u8]) -> String {
+    tail.extend_from_slice(bytes);
+    let unfinished = |b: &[u8]| str::from_utf8(b).is_err_and(|e| e.error_len().is_none());
+    let keep = match tail.utf8_chunks().last() {
+        Some(c) if unfinished(c.invalid()) => c.invalid().len(),
+        _ => 0,
+    };
+    let rest = tail.split_off(tail.len() - keep);
+    let text = String::from_utf8_lossy(tail).into_owned();
+    *tail = rest;
+    text
 }
 
 /// The exit code for a job that ran without us. Says so if it is not the command's own.
@@ -193,6 +220,23 @@ mod tests {
         for (secs, want) in [(0, "0s"), (72, "1m12s"), (3600, "1h00m"), (90_000, "1d01h")] {
             assert_eq!(span(Duration::from_secs(secs)), want);
         }
+    }
+
+    #[test]
+    fn characters_survive_a_split_between_chunks() {
+        let text = "ok \u{2713} \u{1f980} \u{e9}\n";
+        for size in 1..=text.len() {
+            let mut tail = Vec::new();
+            let chunks = text.as_bytes().chunks(size);
+            let got: String = chunks.map(|c| decode(&mut tail, c)).collect();
+            assert_eq!(got, text, "{size} bytes at a time");
+            assert!(tail.is_empty());
+        }
+        // What is broken for good is not held back.
+        let mut tail = Vec::new();
+        assert_eq!(decode(&mut tail, b"a\xffb\xe2\x9c"), "a\u{fffd}b");
+        assert_eq!(decode(&mut tail, b"c"), "\u{fffd}c");
+        assert!(tail.is_empty());
     }
 
     #[test]
