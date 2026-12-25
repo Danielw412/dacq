@@ -18,19 +18,11 @@ same PR.
 
 Non-goals: multi-user scheduling, containers, preemption, a web UI, running untrusted code.
 
-## The real fleet (measured 2026-12-24)
+## Scheduling on small machines
 
-| Node | OS | CPU | RAM | Notes |
-|---|---|---|---|---|
-| desktop | Windows 11 | i5-1145G7, 4c/8t | 32 GB | No C compiler, little free disk |
-| lapless | Ubuntu 26.04 | i7-8650U, 4c/8t | 15 GB | Often runs a 6 GB VM. Reaches 95-98 C under any load |
-| linuxbox (latitude7370) | Mint | m7-6Y75, 2c/4t, fanless | 15 GB | Always on, runs the user's services. Natural hub |
-
-Lessons that shape the scheduler:
-
-- **Free swap is not a signal.** Both Linux machines sit at 91-97% swap used while healthy, with
+- **Free swap is not a signal.** Linux laptops can sit at 91-97% swap used while healthy, with
   gigabytes available. Gate on `MemAvailable` and on memory *pressure* (PSI), never on free swap.
-- **Temperature is a weak signal.** lapless is at 95 C with one busy core. A temperature gate may
+- **Temperature is a weak signal.** A laptop can reach 95 C with one busy core. A temperature gate may
   reduce concurrency to one job. It must never stop the only job.
 - **Load is bursty.** Machines are idle most of the day, then get five jobs in a minute.
 

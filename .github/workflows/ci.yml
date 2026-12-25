@@ -1,6 +1,8 @@
 name: CI
 on:
-  push: { branches: [main] }
+  push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
 permissions: { contents: read }
 concurrency:
@@ -11,9 +13,9 @@ jobs:
   test:
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-latest, windows-latest] }
+      matrix: { os: [ubuntu-22.04, windows-latest] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +33,52 @@ jobs:
           cargo fmt --check
           rustup target add aarch64-apple-darwin
           cargo check --locked --target aarch64-apple-darwin
+      - name: Package the native binary and pin its hash in the installer
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            bash scripts/package.sh debug
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            # Static CRT for the executable only. Host proc macros need dynamic linking.
+            RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked --target x86_64-pc-windows-msvc
+            bash scripts/package.sh x86_64-pc-windows-msvc/release
+          else
+            cargo build --release --locked
+            bash scripts/package.sh release
+          fi
+      - if: runner.os == 'Linux'
+        run: bash scripts/test-install.sh
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/test-install.ps1
+      - if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dacq-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+  release:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a commit on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dacq-*
+          merge-multiple: true
+          path: dist
+      - name: Create a draft for review
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum dacq-linux-x86_64 dacq-windows-x86_64.exe install.sh install.ps1 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "dacq $GITHUB_REF_NAME" --notes-file ../docs/RELEASE-NOTES.md \
+            dacq-linux-x86_64 dacq-windows-x86_64.exe install.sh install.ps1 SHA256SUMS

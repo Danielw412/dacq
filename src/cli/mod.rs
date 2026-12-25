@@ -36,6 +36,9 @@ mod wait;
 const HELP: &str = "\
 dacq queues heavy commands so that several agents can share a machine.
 
+  dacq service install           start the queue now and at login
+  dacq doctor                    check that it works
+  dacq agents install --dry-run  preview the rule for coding agents
   dacq run -- npm test
 
 Commands:
@@ -54,6 +57,8 @@ Commands:
   hub      run the fleet's hub
   token    create or import the fleet token
   version  print the version
+
+Setup and examples: https://github.com/Danielw412/dacq
 ";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
