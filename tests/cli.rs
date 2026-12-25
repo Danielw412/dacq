@@ -60,7 +60,7 @@ fn help_and_mistakes() {
 
     for command in [
         "run", "submit", "wait", "logs", "cancel", "status", "doctor", "agents", "daemon",
-        "service",
+        "service", "pause", "resume",
     ] {
         let help = home.dacq(&[command, "--help"]);
         assert!(help.status.success(), "{command}");
@@ -90,6 +90,8 @@ fn without_a_daemon_the_message_says_how_to_start_it() {
         &["wait", "a1"],
         &["logs", "a1"],
         &["cancel", "a1"],
+        &["pause", "x"],
+        &["resume"],
         &["submit", "--", "true"],
     ] {
         let o = home.dacq(args);

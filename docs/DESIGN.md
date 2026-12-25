@@ -120,6 +120,11 @@ makes it testable, so keep it that way.
   memory gates relax after `mem_patience` (2 min) unless available memory is under a hard 256 MB. The
   two minutes go on while a client is away with a parked ticket.
 - **Exclusive key.** Jobs with the same `lock_key` never overlap. Off by default.
+- **Pause.** `dacq pause` holds back every job, those of other machines too, except those with one lock key.
+  Jobs that run go on. A held job keeps no slot or memory from one that may start. A pause always has an
+  end, at most 12 h away, since whoever asked for it may be gone by then; it survives a daemon restart. The
+  same request again starts the time anew, and any other is refused, so that one agent cannot cut short
+  what another one measures. `dacq resume` ends it, whoever asks: a person must always be able to.
 - **Every wait has a reason** a person can read: "waiting for memory: needs 2.0 GB, 1.1 GB free".
 
 ## Processes (`proc`)
@@ -154,10 +159,10 @@ first frame is a `proto::Request`; the replies to each are documented there. JSO
 `proto::Reply`, so an error can always be told apart. `Lease` and `Offload` reply with a sequence of
 `Event`s, each wrapped the same way.
 
-State is a directory of small files: a JSONL history used for learning (1 MB), the jobs that have not
-ended, and the output of daemon-run jobs. Of each job's output the first 4 MB and at least the last 4 MB
-are kept, for 7 days and up to 100 MB in all. No database. On a full disk history and output get lost,
-never jobs. A caller's environment is never stored or shown.
+State is a directory of small files: a JSONL history used for learning (1 MB), the jobs that have not ended,
+a pause, and the output of daemon-run jobs. Of each job's output the first 4 MB and at least the last 4 MB
+are kept, for 7 days and up to 100 MB in all. No database. On a full disk history and output get lost, never
+jobs. A caller's environment is never stored or shown.
 
 After a restart the daemon must not over-admit: it re-adopts live trees from its state and marks dead ones
 `lost`. Until that is done it admits nothing. A daemon that is told to stop ends the jobs it runs itself
@@ -186,20 +191,21 @@ machine.
 4. Output streams back to the origin, which relays it to the client. When the job is done, files that
    match `--pull` follow.
 
-Placement is a pure function of fleet state and request. Filter by requirements (`os`, `arch`, tools,
-free memory, `accept_remote`), then prefer: a free slot, then a warm repo, then the most headroom, then
-the lowest name. Prefer local when local could start now. Placed jobs count against a node until its
-next heartbeat reports them, so a burst does not all land on one machine. A job waits only for nodes that
-can take it later, and a later job of its class does not take their room. The requirements bind the origin
-too: if it does not meet them, "local" is only the answer when no node that is online ever could, and says
-why. For its first 16 s a hub does not say that, since the nodes are still connecting.
+Placement is a pure function of fleet state and request. Filter by requirements (`os`, `arch`, tools, free
+memory, `accept_remote`), then prefer: a free slot, then a warm repo, then the most headroom, then the
+lowest name. Prefer local when local could start now. A paused node gets no jobs, and a paused origin sends
+its own away; only a job that can run nowhere else waits for the end of a pause. Placed jobs count against a
+node until its next heartbeat reports them, so a burst does not all land on one machine. A job waits only
+for nodes that can take it later, and a later job of its class does not take their room. The requirements
+bind the origin too: if it does not meet them, "local" is only the answer when no node that is online ever
+could, and says why. For its first 16 s a hub does not say that, since the nodes are still connecting.
 
 `--max-wait` covers the global queue too. When it passes, the daemon withdraws the job and answers
 `Local`; the client then takes a lease with no wait left, and exits 75 if there is no room. Only the side
 that placed the job can tell whether it started, so the client never decides this by hanging up.
 
-Failures: hub unreachable, or worker lost **before** the command started: run locally. Worker lost
-**after** it started: exit 76. Never silently run a command twice.
+Failures: hub unreachable, worker lost **before** the command started, or no such program there: run
+locally. Worker lost **after** it started: exit 76. Never silently run a command twice.
 
 `--where` binds the origin too: if it names another OS, architecture or node, the client exits 125 (or 75
 once `--max-wait` has passed) instead of running the command locally.
@@ -276,13 +282,15 @@ include = [".env.test"]              # ignored files that jobs need
 
 | Command | Owner |
 |---|---|
-| `run`, `submit`, `wait`, `logs`, `cancel`, `status`, `doctor`, `agents` | client |
+| `run`, `submit`, `wait`, `logs`, `cancel`, `pause`, `resume`, `status`, `doctor`, `agents` | client |
 | `daemon` | core |
 | `hub`, `token` | fleet |
 | `service` | platform |
 
 `dacq run [--light|--heavy] [--weight N] [--mem 2g] [--max-wait 90s] [--time-limit 20m] [--lock KEY]
 [--offload] [--where os=linux,tool=node] [--pull GLOB] -- command args...`
+
+`dacq pause [--for 30m] [--except-lock KEY] [--wait] REASON` and `dacq resume`: see Pause under Scheduler.
 
 `dacq agents install|uninstall|status` manages a short rule in the global instruction files of coding
 agents. By default it asks only for `dacq run --`. With `offload = true` under `[agents]` in `config.toml`,

@@ -36,6 +36,9 @@ until there is room, instead of slowing everything down:
 - Run it in the background: waiting and running both count towards your tool's time limit. Only if your
   tool cannot, add `--max-wait 60s`, which limits the waiting but not the run. Exit code 75 then means
   that it has not run yet and keeps its place in line: run exactly the same command again.
+- To measure something undisturbed, `dacq pause --for 30m --except-lock KEY --wait "why"` keeps all other
+  jobs off this machine, with a KEY of your own. Run yours with `dacq run --lock KEY -- ...`, and
+  `dacq resume` when you are done. Never resume a pause that is not yours.
 - If there is no `dacq` command, run the heavy command without it.
 <!-- dacq:end -->"#;
 

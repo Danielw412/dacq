@@ -126,6 +126,46 @@ fn each_class_has_its_own_slots_and_line() {
 }
 
 #[test]
+fn a_pause_holds_back_all_but_one_lock_key() {
+    let mine = |id| locked(heavy(id), "bench");
+    let mut b = Bench::with([heavy("a"), light("l"), locked(heavy("b"), "other")]);
+    b.add([mine("m1"), mine("m2")]);
+    b.s.pause(Paused {
+        until: b.now + Duration::from_secs(90),
+        reason: "video".into(),
+        except_lock: Some("bench".into()),
+    });
+    assert_eq!(b.tick(), ["m1"]);
+    assert_eq!(b.reason("a"), "this machine is paused: video, 2m left");
+    assert_eq!(b.reason("b"), b.reason("a"));
+    assert_eq!(b.s.quiet_for(b.now), Some(PAUSE_NEWS));
+    b.s.remove("m1");
+    assert_eq!(b.after(60), ["m2"]);
+    assert_eq!(b.reason("l"), "this machine is paused: video, 1m left");
+    assert_eq!(b.s.quiet_for(b.now), Some(Duration::from_secs(30)));
+
+    // Those that went first do not free the rest from the usual rules.
+    b.m.cpu_idle = Some(1.0);
+    assert_eq!(b.after(30), ["l"]);
+    assert!(b.reason("a").starts_with("waiting for the CPU"));
+    b.s.remove("m2");
+    assert_eq!(b.tick(), ["a"]);
+
+    // It ends on time also when nobody is in line.
+    let mut b = Bench::with([]);
+    b.s.pause(Paused {
+        until: b.now + Duration::from_secs(90),
+        reason: "video".into(),
+        except_lock: None,
+    });
+    assert_eq!(b.s.quiet_for(b.now), Some(Duration::from_secs(90)));
+    b.add([locked(heavy("m"), "bench")]);
+    assert_eq!(b.tick(), [""; 0]);
+    b.s.unpause();
+    assert_eq!(b.tick(), ["m"]);
+}
+
+#[test]
 fn a_wide_job_is_not_starved_by_narrow_ones() {
     let wide = Item {
         weight: 9, // more than there is: it gets them all

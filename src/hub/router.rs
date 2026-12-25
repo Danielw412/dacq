@@ -363,7 +363,10 @@ impl<'a> Run<'a> {
                         self.output(Output::Stdout(out.finish())).await?;
                         self.output(Output::Stderr(err.finish())).await?;
                     }
-                    if !*started {
+                    // With `Go` sent, it can still lack the program. Nothing has run then either.
+                    let missing = job.started_ms.is_none()
+                        && job.outcome.is_some_and(|o| o.code == exit::USAGE);
+                    if !*started || missing {
                         // Also when somebody cancelled it there: this machine can still do it.
                         let why = job.reason;
                         return Ok(End::NeverStarted(

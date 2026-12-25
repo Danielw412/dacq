@@ -173,7 +173,8 @@ enum Room {
     Now(Headroom),
     /// Once a job there ends.
     Later,
-    /// It has the memory, but programs outside dacq use it. Nobody knows for how long.
+    /// It has the memory, but programs outside dacq use it, or somebody has paused it. Who can run the job
+    /// elsewhere does not wait for that.
     Tight,
     Never,
 }
@@ -185,6 +186,9 @@ fn room(state: &NodeState, pending: &HashMap<String, u32>, request: &PlaceReques
     let (node, metrics) = (&state.node, &state.node.metrics);
     if !state.online || metrics.mem_total.is_some_and(|m| m < request.mem) {
         return Room::Never;
+    }
+    if node.paused.is_some() {
+        return Room::Tight;
     }
     let pending = pending.get(&node.name).copied().unwrap_or(0);
     let (slots_there, used) = match request.class {
@@ -247,7 +251,10 @@ fn matches(node: &NodeStatus, want: &Requirements) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::tests::{queued_job, status};
+    use crate::{
+        hub::tests::{queued_job, status},
+        proto::Pause,
+    };
 
     fn node(name: &str, change: impl FnOnce(&mut NodeStatus)) -> NodeState {
         let mut node = status(name);
@@ -379,6 +386,43 @@ mod tests {
         assert_eq!(
             place(&nodes, &pending, &request()),
             Placement::Wait("waiting for room on a, b".into())
+        );
+    }
+
+    #[test]
+    fn a_paused_machine_gets_nothing() {
+        let paused = |n: &mut NodeStatus| {
+            n.paused = Some(Pause {
+                until_ms: 0,
+                reason: "video".into(),
+                except_lock: None,
+            });
+        };
+        let there = node("a", paused);
+        assert_eq!(
+            pick(
+                &[node("me", full), there.clone(), node("z", |_| {})],
+                &request()
+            ),
+            on("z")
+        );
+        // Whoever can run it here does not wait for the end of a pause there.
+        assert!(matches!(
+            pick(&[node("me", full), there.clone()], &request()),
+            Placement::Local(_)
+        ));
+        let r = PlaceRequest {
+            require: serde_json::from_str(r#"{"node":"a"}"#).unwrap(),
+            ..request()
+        };
+        assert!(matches!(
+            pick(&[node("me", |_| {}), there], &r),
+            Placement::Wait(_)
+        ));
+        // A paused origin sends its jobs away.
+        assert_eq!(
+            pick(&[node("me", paused), node("z", |_| {})], &request()),
+            on("z")
         );
     }
 

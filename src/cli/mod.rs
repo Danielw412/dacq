@@ -25,6 +25,7 @@ mod daemon;
 mod doctor;
 mod hub;
 mod logs;
+mod pause;
 mod run;
 mod service;
 mod status;
@@ -44,6 +45,8 @@ Commands:
   logs     print a submitted job's output
   cancel   stop a job
   status   show what is running and waiting
+  pause    start no jobs on this machine for a while
+  resume   end a pause
   doctor   check that dacq works here
   agents   teach coding agents to use dacq
   service  start the daemon, or the hub, at login
@@ -192,6 +195,8 @@ async fn dispatch(mut args: Vec<OsString>) -> Result<i32> {
         "logs" => logs::main(args).await,
         "cancel" => cancel::main(args).await,
         "status" => status::main(args).await,
+        "pause" => pause::main(args).await,
+        "resume" => pause::resume(args).await,
         "doctor" => doctor::main(args).await,
         "agents" => agents::main(args).await,
         "service" => service::main(args).await,

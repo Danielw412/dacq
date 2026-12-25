@@ -5,7 +5,7 @@ use std::{fmt::Write, path::Path, time::Duration};
 use anyhow::Result;
 use lexopt::prelude::*;
 
-use super::{connect, say, show, span};
+use super::{connect, pause::describe, say, show, span};
 use crate::{
     config::Size,
     proto::{Class, Fleet, Job, NodeStatus, State, now_ms},
@@ -65,6 +65,9 @@ fn render(node: &NodeStatus, finished: &[Job], fleet: Option<&Fleet>, now: u64) 
     }
     facts.extend(m.temp.map(|t| format!("{t:.0} C")));
     line(&mut out, &format!("{}: {}", node.name, facts.join(", ")));
+    if let Some(p) = &node.paused {
+        line(&mut out, &format!("New jobs are {}", describe(p, now)));
+    }
 
     let mut jobs: Vec<&Job> = node.jobs.iter().collect();
     // Running ones have no position, and None sorts first.
@@ -163,6 +166,9 @@ fn node_row(n: &crate::proto::NodeState, now: u64) -> Row {
     let status = if !n.online {
         let away = Duration::from_millis(now.saturating_sub(n.last_seen_ms));
         format!("offline for {}", span(away))
+    } else if let Some(p) = &s.paused {
+        let left = Duration::from_millis(p.until_ms.saturating_sub(now));
+        format!("paused, {} left", span(left))
     } else if s.accept_remote {
         "takes jobs".into()
     } else {
@@ -238,7 +244,7 @@ mod tests {
     use super::*;
     use crate::{
         client::fake,
-        proto::{Metrics, NodeState, Outcome},
+        proto::{Metrics, NodeState, Outcome, Pause},
     };
 
     const NOW: u64 = 10_000_000;
@@ -266,6 +272,7 @@ mod tests {
             },
             jobs,
             warm_repos: vec![],
+            paused: None,
         }
     }
 
@@ -331,6 +338,31 @@ desktop  1/2    0/4    23%  1.5 GB  0     own jobs only
 lapless  -      -      -    -       -     offline for 3m20s
 ";
         assert_eq!(got, want, "\n{got}");
+    }
+
+    #[test]
+    fn a_pause_shows() {
+        let mut here = node("desktop", vec![]);
+        here.paused = Some(Pause {
+            until_ms: NOW + 90_000,
+            reason: "video".into(),
+            except_lock: None,
+        });
+        let fleet = Fleet {
+            hub: "h".into(),
+            nodes: vec![NodeState {
+                node: here.clone(),
+                last_seen_ms: NOW,
+                online: true,
+            }],
+            queued: 0,
+        };
+        let got = render(&here, &[], Some(&fleet), NOW);
+        assert!(
+            got.contains("\nNew jobs are paused for 1m30s more: video\n"),
+            "{got}"
+        );
+        assert!(got.contains("  paused, 1m30s left\n"), "{got}");
     }
 
     #[test]

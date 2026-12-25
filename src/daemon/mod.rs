@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use tokio::{
     select,
     sync::{Notify, mpsc, watch},
@@ -26,10 +26,10 @@ use crate::{
     config::{Config, Paths},
     ipc::{self, Listener},
     proto::{
-        Class, Event, Fleet, Job, JobSpec, Metrics, NodeStatus, Outcome, State, TreeRef, exit,
-        now_ms,
+        Class, Event, Fleet, Job, JobSpec, Metrics, NodeStatus, Outcome, Pause, State, TreeRef,
+        exit, now_ms,
     },
-    sched::{GROWTH, Item, Scheduler},
+    sched::{GROWTH, Item, Paused, Scheduler},
     store::{End, Learned, Project, Record, Store},
     wire,
 };
@@ -123,6 +123,8 @@ const FINISHED: usize = 200;
 const FRESH: Duration = Duration::from_millis(900);
 /// How long a tree may outlive its client.
 const ORPHAN_GRACE: Duration = Duration::from_secs(5);
+/// The longest pause. Whoever needs more can ask again.
+const PAUSE_MAX: Duration = Duration::from_secs(12 * 3600);
 /// How long shutting down may take: a polite kill, and then the last output.
 const SHUTDOWN_MAX: Duration = Duration::from_secs(25);
 
@@ -392,9 +394,16 @@ impl Daemon {
                 })
             };
             let finished = read("the history", store.finished());
-            (finished, read("which jobs still run", store.unfinished()))
+            let unfinished = read("which jobs still run", store.unfinished());
+            let pause = store.pause().unwrap_or_else(|e| {
+                warn(format_args!(
+                    "cannot read whether this machine is paused: {e}"
+                ));
+                None
+            });
+            (finished, unfinished, pause)
         });
-        let (finished, unfinished) = read.await.unwrap_or_default();
+        let (finished, unfinished, pause) = read.await.unwrap_or_default();
 
         let mut line = lock(&self.queue);
         finished.iter().for_each(|r| line.learned.add(r));
@@ -404,6 +413,14 @@ impl Daemon {
             if !line.finished.iter().any(|j| j.id == record.job.id) {
                 self.take_over(&mut line, record);
             }
+        }
+        if let Some(p) = pause {
+            let left = Duration::from_millis(p.until_ms.saturating_sub(now_ms()));
+            line.sched.pause(Paused {
+                until: Instant::now().into_std() + left.min(PAUSE_MAX),
+                reason: p.reason,
+                except_lock: p.except_lock,
+            });
         }
         self.save(&mut line, None);
         drop(line);
@@ -535,6 +552,9 @@ impl Daemon {
         let line = &mut *lock(&self.queue);
         if *self.open.borrow() {
             let now = Instant::now();
+            if line.sched.paused(now.into_std()).is_none() && line.sched.unpause().is_some() {
+                self.changes.send_modify(|n| *n += 1);
+            }
             for id in line.sched.expired(now.into_std()) {
                 let ending = Ending {
                     state: State::Expired,
@@ -651,6 +671,7 @@ impl Daemon {
                 job: l.job.borrow().clone(),
             })
             .collect();
+        let pause = paused(line);
         line.snapshots += 1;
         let number = line.snapshots;
         let Some(me) = self.me.upgrade() else { return };
@@ -661,7 +682,8 @@ impl Daemon {
             // Threads may overtake each other; an old snapshot must not replace a newer one.
             let set = if number > *saved {
                 *saved = number;
-                me.store.set_unfinished(&unfinished)
+                let pause = me.store.set_pause(pause.as_ref());
+                me.store.set_unfinished(&unfinished).and(pause)
             } else {
                 Ok(())
             };
@@ -696,6 +718,50 @@ impl Daemon {
         Some(live.job.subscribe())
     }
 
+    /// Starts no jobs for a while.
+    fn pause(&self, length: Duration, reason: &str, except_lock: Option<String>) -> Result<Pause> {
+        let plain = |c: char| if c.is_control() { ' ' } else { c };
+        let reason: String = reason.trim().chars().take(200).map(plain).collect();
+        ensure!(!reason.is_empty(), "say why; others see it while they wait");
+        ensure!(
+            !length.is_zero() && length <= PAUSE_MAX,
+            "a pause lasts at most {}h",
+            PAUSE_MAX.as_secs() / 3600
+        );
+        let mut line = lock(&self.queue);
+        if let Some(p) = paused(&line)
+            && (&p.reason, &p.except_lock) != (&reason, &except_lock)
+        {
+            bail!(
+                "somebody else has paused this machine: {}; `dacq status` shows for how long",
+                p.reason
+            );
+        }
+        line.sched.pause(Paused {
+            until: Instant::now().into_std() + length,
+            reason,
+            except_lock,
+        });
+        let pause = paused(&line).context("it is over already");
+        self.pause_changed(line);
+        pause
+    }
+
+    fn unpause(&self) -> Option<Pause> {
+        let mut line = lock(&self.queue);
+        let was = paused(&line);
+        line.sched.unpause();
+        self.pause_changed(line);
+        was
+    }
+
+    fn pause_changed(&self, mut line: MutexGuard<Line>) {
+        self.save(&mut line, None);
+        drop(line);
+        self.changes.send_modify(|n| *n += 1);
+        self.poll();
+    }
+
     /// Every job, newest first.
     fn jobs(&self) -> Vec<Job> {
         let line = lock(&self.queue);
@@ -705,6 +771,15 @@ impl Daemon {
         fit(&mut jobs, wire::MAX_JSON / 2);
         jobs
     }
+}
+
+fn paused(line: &Line) -> Option<Pause> {
+    let now = Instant::now().into_std();
+    line.sched.paused(now).map(|p| Pause {
+        until_ms: now_ms() + p.until.duration_since(now).as_millis() as u64,
+        reason: p.reason.clone(),
+        except_lock: p.except_lock.clone(),
+    })
 }
 
 /// What makes a new place in line.
@@ -817,6 +892,7 @@ impl Queue for Daemon {
             metrics: line.metrics,
             jobs,
             warm_repos: Vec::new(),
+            paused: paused(line),
         }
     }
 

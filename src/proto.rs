@@ -172,6 +172,18 @@ pub struct NodeStatus {
     pub jobs: Vec<Job>,
     /// Repository IDs with a ready checkout.
     pub warm_repos: Vec<String>,
+    pub paused: Option<Pause>,
+}
+
+/// A machine that starts no jobs for a while. Those that run go on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pause {
+    /// It ends by itself: whoever asked for it may be gone by then.
+    pub until_ms: u64,
+    /// For those who have to wait.
+    pub reason: String,
+    /// Jobs with this lock key still start.
+    pub except_lock: Option<String>,
 }
 
 /// The hub's view of one node.
@@ -226,6 +238,15 @@ pub enum Request {
     },
     /// Reply: [`Job`].
     Cancel { id: String },
+    /// Start no jobs for a while. Asking again with the same reason and key starts the time anew; anything
+    /// else is refused until the pause is over. Reply: [`Pause`].
+    Pause {
+        for_ms: u64,
+        reason: String,
+        except_lock: Option<String>,
+    },
+    /// End the pause. Reply: `Option<Pause>`, what it was.
+    Resume,
     /// Reply: [`NodeStatus`].
     Status,
     /// Reply: `Option<Fleet>`.

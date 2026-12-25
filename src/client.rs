@@ -12,7 +12,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 use crate::{
     config::Paths,
     ipc,
-    proto::{Event, Fleet, Job, JobSpec, NodeStatus, Reply, Report, Request},
+    proto::{Event, Fleet, Job, JobSpec, NodeStatus, Pause, Reply, Report, Request},
     wire::{Frame, Kind, Reader, Writer},
 };
 
@@ -114,6 +114,26 @@ impl Client {
 
     pub async fn cancel(self, id: String) -> Result<Job> {
         self.ask(Request::Cancel { id }).await
+    }
+
+    pub async fn pause(
+        self,
+        length: Duration,
+        reason: String,
+        except_lock: Option<String>,
+    ) -> Result<Pause> {
+        let for_ms = length.as_millis() as u64;
+        self.ask(Request::Pause {
+            for_ms,
+            reason,
+            except_lock,
+        })
+        .await
+    }
+
+    /// What the pause was, if there was one.
+    pub async fn resume(self) -> Result<Option<Pause>> {
+        self.ask(Request::Resume).await
     }
 
     pub async fn status(self) -> Result<NodeStatus> {

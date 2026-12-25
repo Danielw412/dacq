@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     daemon::Output,
-    proto::{Job, State},
+    proto::{Job, Pause, State},
 };
 
 /// The history is cut in half when it gets bigger than this.
@@ -62,6 +62,10 @@ impl Store {
 
     fn live(&self) -> PathBuf {
         self.dir.join("live.json")
+    }
+
+    fn paused(&self) -> PathBuf {
+        self.dir.join("pause.json")
     }
 
     fn logs(&self) -> PathBuf {
@@ -120,6 +124,25 @@ impl Store {
 
     pub fn set_unfinished(&self, records: &[Record]) -> io::Result<()> {
         replace(&self.live(), &serde_json::to_vec(records)?)
+    }
+
+    /// The pause when the daemon last ran. It may be over by now.
+    pub fn pause(&self) -> io::Result<Option<Pause>> {
+        let text = read(&self.paused())?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        Ok(serde_json::from_slice(&text)?)
+    }
+
+    pub fn set_pause(&self, pause: Option<&Pause>) -> io::Result<()> {
+        match pause {
+            Some(p) => replace(&self.paused(), &serde_json::to_vec(p)?),
+            None => match fs::remove_file(self.paused()) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        }
     }
 
     pub fn create_log(&self, id: &str) -> Log {

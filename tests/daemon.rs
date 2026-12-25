@@ -566,6 +566,63 @@ fn cancelling_a_run() {
 }
 
 #[test]
+fn a_machine_to_yourself() {
+    run(async {
+        let d = Daemon::start().await;
+        let other = d.job(&["run"], "tree").spawn().unwrap();
+        let tree = d.tree().await;
+        let pause = [
+            "pause",
+            "--for",
+            "5m",
+            "--except-lock",
+            "bench",
+            "video test",
+        ];
+        let (code, out, err) = d.ask_client(&pause).await;
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("paused for 5m00s more"), "{out}");
+        assert!(out.contains("1 job still runs"), "{out}");
+
+        let mut quiet = pause.to_vec();
+        quiet.insert(1, "--wait");
+        let mut quiet = d.dacq(&quiet).spawn().unwrap();
+        let waits = d.job(&["run"], "print").spawn().unwrap();
+        let queued = d.until(1, State::Queued).await;
+        assert!(
+            queued[0]
+                .reason
+                .as_ref()
+                .unwrap()
+                .contains("paused: video test")
+        );
+        sleep(Duration::from_millis(1500)).await;
+        assert!(
+            quiet.try_wait().unwrap().is_none(),
+            "the other job still runs"
+        );
+        drop(tree);
+        assert_eq!(ended(other).await.0, 0);
+        let (code, out, _) = ended(quiet).await;
+        assert!(code == 0 && out.contains("nothing else runs"), "{out}");
+
+        let mine = d.job(&["run", "--lock", "bench"], "print").spawn().unwrap();
+        assert_eq!(ended(mine).await.0, 7);
+        d.until(1, State::Queued).await;
+        let (code, _, err) = d.ask_client(&["pause", "something else"]).await;
+        assert!(code == 125 && err.contains("video test"), "{err}");
+
+        let (code, out, _) = d.ask_client(&["resume"]).await;
+        assert!(
+            code == 0 && out.starts_with("resumed; it was paused for"),
+            "{out}"
+        );
+        assert_eq!(ended(waits).await.0, 7);
+        assert!(d.ask_client(&["resume"]).await.1.contains("not paused"));
+    });
+}
+
+#[test]
 fn coming_back_for_a_parked_place() {
     run(async {
         let d = Daemon::start().await;

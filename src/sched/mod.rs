@@ -24,6 +24,8 @@ pub const GROWTH: Duration = Duration::from_secs(60);
 const HARD_FLOOR: u64 = 256 << 20;
 /// How soon to look again at a job that waits for better readings.
 const RECHECK: Duration = Duration::from_secs(1);
+/// How often a job that waits for the end of a pause hears how long that takes.
+const PAUSE_NEWS: Duration = Duration::from_secs(60);
 
 /// A job as the scheduler sees it.
 #[derive(Clone, Debug)]
@@ -33,6 +35,28 @@ pub struct Item {
     pub weight: u32,
     pub budget: u64,
     pub lock_key: Option<String>,
+}
+
+/// Holds every job back for a while, except those with one lock key.
+#[derive(Clone, Debug)]
+pub struct Paused {
+    pub until: Instant,
+    pub reason: String,
+    pub except_lock: Option<String>,
+}
+
+impl Paused {
+    /// Why a job has to wait, or None if it need not.
+    fn holds(&self, now: Instant, item: &Item) -> Option<String> {
+        if self.except_lock.is_some() && self.except_lock == item.lock_key {
+            return None;
+        }
+        let left = self.until.duration_since(now).as_secs().div_ceil(60);
+        Some(format!(
+            "this machine is paused: {}, {left}m left",
+            self.reason
+        ))
+    }
 }
 
 /// Why a queued job has not started.
@@ -52,6 +76,7 @@ pub struct Scheduler {
     /// Since when nothing of ours runs although a job waits for memory.
     short_since: Option<Instant>,
     recheck: Option<Duration>,
+    paused: Option<Paused>,
 }
 
 struct Queued {
@@ -137,7 +162,21 @@ impl Scheduler {
             last_heavy: None,
             short_since: None,
             recheck: None,
+            paused: None,
         }
+    }
+
+    pub fn pause(&mut self, pause: Paused) {
+        self.paused = Some(pause);
+    }
+
+    /// Ends a pause, and says what it was.
+    pub fn unpause(&mut self) -> Option<Paused> {
+        self.paused.take()
+    }
+
+    pub fn paused(&self, now: Instant) -> Option<&Paused> {
+        self.paused.as_ref().filter(|p| p.until > now)
     }
 
     /// A weight above the number of slots would never fit, so it becomes all of them.
@@ -213,12 +252,18 @@ impl Scheduler {
             room.run(&r.item, if growing { left } else { 0 });
         }
 
+        let paused = self.paused(now).cloned();
+        let holds = |item: &Item| paused.as_ref().and_then(|p| p.holds(now, item));
         let mut started = Vec::new();
         let mut stopped: [Option<String>; 2] = [None, None];
         for mut q in std::mem::take(&mut self.queued) {
             let class = q.item.class;
             if q.parked.is_some() {
                 // Skipped, and keeps nothing from others.
+            } else if let Some(why) = holds(&q.item) {
+                // The same. Those that may start must not wait for it.
+                q.reason = why;
+                self.recheck = Some(self.recheck.map_or(PAUSE_NEWS, |r| r.min(PAUSE_NEWS)));
             } else if let Some(why) = &stopped[class as usize] {
                 q.reason = format!("behind an earlier job that is {why}");
             } else if let Some(wait) = self.gate(now, metrics, &room, &q) {
@@ -233,7 +278,9 @@ impl Scheduler {
             } else {
                 room.run(&q.item, q.item.budget);
                 for earlier in &mut self.queued {
-                    earlier.overtaken |= earlier.item.class == class && earlier.parked.is_none();
+                    earlier.overtaken |= earlier.item.class == class
+                        && earlier.parked.is_none()
+                        && holds(&earlier.item).is_none();
                 }
                 if class == Class::Heavy {
                     self.last_heavy = Some(now);
@@ -385,6 +432,7 @@ impl Scheduler {
             .filter_map(|q| q.parked)
             .map(|t| self.limits.park_ttl.saturating_sub(now.duration_since(t)))
             .chain(self.recheck)
+            .chain(self.paused(now).map(|p| p.until.duration_since(now)))
             .min()
     }
 

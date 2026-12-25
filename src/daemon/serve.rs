@@ -111,6 +111,15 @@ impl Daemon {
                 let job = self.take_job(spec, key, None, None);
                 c.reply(job).await
             }
+            Request::Pause {
+                for_ms,
+                reason,
+                except_lock,
+            } => {
+                let pause = self.pause(Duration::from_millis(for_ms), &reason, except_lock);
+                c.reply(pause).await
+            }
+            Request::Resume => c.reply(Ok(self.unpause())).await,
             Request::Jobs => c.reply(Ok(self.jobs())).await,
             Request::Status => c.reply(Ok(self.status())).await,
             Request::Fleet => {

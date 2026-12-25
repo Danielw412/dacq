@@ -199,6 +199,25 @@ async fn a_worker_lost_before_the_start_means_run_it_here() {
     let (ran, _raw) = with(me.run(spec.clone()), refuse).await;
     assert_eq!(ran.local(), "puppet: setup failed");
 
+    // It got its `Go` and then has no such program. A command that ran can end with that code too.
+    for started_ms in [None, Some(1)] {
+        let missing = async {
+            let mut raw = puppet.start().await;
+            let Progress::Finished { mut job, files } = finished(State::Exited, Some(125)) else {
+                unreachable!()
+            };
+            job.started_ms = started_ms;
+            job.reason = Some("cannot start x".into());
+            raw.say(Progress::Finished { job, files }).await;
+            raw
+        };
+        let (ran, _raw) = with(me.run(spec.clone()), missing).await;
+        match started_ms {
+            None => assert_eq!(ran.local(), "puppet: cannot start x"),
+            Some(_) => assert_eq!(ran.code(), Some(125), "{ran:?}"),
+        }
+    }
+
     let Puppet {
         listener,
         _heartbeat,

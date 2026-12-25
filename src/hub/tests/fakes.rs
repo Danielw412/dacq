@@ -47,6 +47,7 @@ pub fn status(name: &str) -> NodeStatus {
         },
         jobs: Vec::new(),
         warm_repos: Vec::new(),
+        paused: None,
     }
 }
 

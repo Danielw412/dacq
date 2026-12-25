@@ -9,6 +9,7 @@ output and exit code. With `--offload`, it may run on an idle machine on your Ta
 dacq run -- npm test
 dacq run --offload -- npm test
 dacq status
+dacq pause --for 1h "benchmarks"
 ```
 
 Under construction. See [docs/DESIGN.md](docs/DESIGN.md).
