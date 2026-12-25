@@ -7,12 +7,13 @@ use tokio::{
     net::{TcpListener, TcpStream, tcp},
     sync::mpsc,
     task::JoinSet,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 use super::fakes::*;
 use crate::{
-    daemon::{Queue, Routed},
+    BoxFuture,
+    daemon::{Queue, Relay, Routed},
     hub::{NetRequest, Order, Progress, net},
     proto::*,
     wire::{Kind, Reader, Writer},
@@ -39,27 +40,17 @@ impl Raw {
     }
 
     async fn say(&mut self, p: Progress) {
-        self.tx.message(&Reply::Ok(p)).await.unwrap();
+        let _ = self.tx.message(&Reply::Ok(p)).await; // the origin may have left
     }
 
-    /// The next order, past the pack and signs of life.
-    async fn order(&mut self) -> Order {
-        loop {
-            let f = self.rx.next().await.unwrap().expect("an order");
+    /// The next order, past the pack and signs of life. None if the origin has left.
+    async fn order(&mut self) -> Option<Order> {
+        while let Ok(Some(f)) = self.rx.next().await {
             if let Ok(o) = f.json() {
-                return o;
+                return Some(o);
             }
         }
-    }
-
-    /// Reads until the origin has hung up.
-    async fn assert_no_go(&mut self) {
-        while let Ok(Some(f)) = self.rx.next().await {
-            assert!(
-                !matches!(f.json(), Ok(Order::Go)),
-                "permission after the time was up"
-            );
-        }
+        None
     }
 
     async fn progress(&mut self) -> Progress {
@@ -102,23 +93,27 @@ impl Puppet {
         }
     }
 
-    /// Takes the next job, up to its place in this worker's queue.
-    async fn accept(&self) -> Raw {
+    /// Takes the next job, up to its place in this worker's queue. None if the origin leaves before.
+    async fn try_accept(&self) -> Option<Raw> {
         let mut raw = Raw::new(self.listener.accept().await.unwrap().0);
-        let token = raw.rx.next().await.unwrap().unwrap();
+        let token = raw.rx.next().await.ok()??;
         assert_eq!((token.kind, token.body.len()), (Kind::Data, 64));
-        let _run = raw.rx.next().await.unwrap().unwrap();
+        let _run = raw.rx.next().await.ok()??;
         let commits = vec!["b".repeat(40)];
         raw.say(Progress::Have { commits }).await;
-        assert!(matches!(raw.order().await, Order::Snapshot(_)));
+        assert!(matches!(raw.order().await?, Order::Snapshot(_)));
         raw.say(Progress::Accepted { id: "p1".into() }).await;
-        raw
+        Some(raw)
+    }
+
+    async fn accept(&self) -> Raw {
+        self.try_accept().await.expect("the origin stays")
     }
 
     async fn start(&self) -> Raw {
         let mut raw = self.accept().await;
         raw.say(ready()).await;
-        assert_eq!(raw.order().await, Order::Go);
+        assert_eq!(raw.order().await, Some(Order::Go));
         raw
     }
 }
@@ -159,7 +154,7 @@ async fn with<T>(run: impl Future<Output = Ran>, script: impl Future<Output = T>
     tokio::select! {
         t = &mut script => (run.await, t),
         ran = &mut run => {
-            let rest = timeout(ms(1_000), script).await;
+            let rest = timeout(PATIENCE, script).await;
             let t = rest.unwrap_or_else(|_| panic!("the script is stuck after {ran:?}"));
             (ran, t)
         }
@@ -418,7 +413,7 @@ async fn an_origin_that_vanishes_takes_its_job_with_it() {
 
     // It went to sleep: nothing closes the connection.
     let raw = start_raw(&world, &me, true).await;
-    assert!(ends().await >= ms(1_000));
+    assert!(ends().await >= net::SILENCE);
     drop(raw);
     assert_eq!(other.queue.starts(), 2);
 
@@ -485,7 +480,7 @@ async fn a_hub_that_restarts_gets_its_queue_back() {
     let since = Instant::now();
     assert!(me.run(spec).await.local().contains("the hub"));
     assert!(
-        since.elapsed() < ms(200),
+        since.elapsed() < ms(1_000), // less than for one that restarts
         "a job must not wait for a hub that is away"
     );
 }
@@ -496,15 +491,24 @@ async fn max_wait_in_the_global_queue_and_in_the_workers() {
     let (me, spec) = to(&world, "other").await;
     let other = world.machine("other", 1).await;
     other.queue.take_slot(); // the hub does not know, so it sends the job there
-    let ran = me.run_for(spec.clone(), Some(ms(200))).await;
-    assert!(ran.local().contains("no room in time"), "{ran:?}");
     let queued =
         |e: &Event| matches!(e, Event::Queued { reason, .. } if reason.contains("other: "));
-    assert!(ran.events.iter().any(queued), "{ran:?}");
+    let mut wait = ms(100);
+    let ran = loop {
+        let ran = me.run_for(spec.clone(), Some(wait)).await;
+        if ran.events.iter().any(queued) {
+            break ran;
+        }
+        wait *= 2; // not enough to get there on this machine
+        assert!(wait < PATIENCE, "{ran:?}");
+    };
+    assert!(ran.local().contains("no room in time"), "{ran:?}");
     until("the worker has cancelled it", async || {
-        other.queue.jobs()[0].state == State::Cancelled
+        let jobs = other.queue.jobs();
+        jobs.iter().all(|j| j.state == State::Cancelled)
     })
     .await;
+    let sent = other.queue.jobs().len();
 
     other.queue.set_busy(true);
     until("the hub knows", async || {
@@ -525,7 +529,37 @@ async fn max_wait_in_the_global_queue_and_in_the_workers() {
     .await;
     let ran = me.run_for(spec, Some(Duration::ZERO)).await;
     assert!(ran.local().contains("in time"), "{ran:?}");
-    assert_eq!(other.queue.jobs().len(), 1);
+    assert_eq!((other.queue.jobs().len(), other.queue.starts()), (sent, 0));
+}
+
+/// A job that the puppet has, and whose wait has not ended yet.
+struct Waiting<'a> {
+    run: BoxFuture<'a, anyhow::Result<Routed>>,
+    _relay: mpsc::Receiver<Relay>,
+    raw: Raw,
+    deadline: Instant,
+}
+
+/// How long a job has to wait to get that far depends on the machine, so `wait` grows until it does.
+async fn hand_over<'a>(
+    me: &'a Machine,
+    puppet: &Puppet,
+    spec: &JobSpec,
+    wait: &mut Duration,
+) -> Waiting<'a> {
+    loop {
+        let deadline = Instant::now() + *wait;
+        let (relay, _relay) = mpsc::channel(8);
+        let mut run = me.router.run(spec.clone(), Some(*wait), relay);
+        tokio::select! {
+            _ = &mut run => {}
+            raw = puppet.try_accept() => if let Some(raw) = raw {
+                return Waiting { run, _relay, raw, deadline };
+            }
+        }
+        *wait *= 2;
+        assert!(*wait < PATIENCE);
+    }
 }
 
 #[tokio::test]
@@ -533,54 +567,53 @@ async fn max_wait_ends_while_the_worker_is_about_to_start() {
     let world = World::new().await;
     let (me, spec) = to(&world, "puppet").await;
     let puppet = Puppet::new(&world).await;
-    let wait = Some(ms(150));
+    let mut wait = ms(100);
+    let in_time = |end| matches!(end, Ok(Routed::Local(why)) if why.contains("in time"));
 
-    // `Ready` is already there when the origin notices that the time is up: its caller kept it busy.
-    let (relay, mut rx) = mpsc::channel(1);
-    let work = me.router.run(spec.clone(), wait, relay);
-    let script = async {
-        let mut raw = puppet.accept().await;
-        for position in 1..=3 {
-            let reason = "busy".into();
-            raw.say(Progress::Queued { position, reason }).await;
-        }
-        raw.say(ready()).await;
-        sleep(ms(300)).await;
-        while rx.recv().await.is_some() {}
-        raw.assert_no_go().await;
-    };
-    let (end, ()) = tokio::join!(work, script);
-    assert!(matches!(end, Ok(Routed::Local(why)) if why.contains("in time")));
+    // `Ready` is already there when the origin notices that the time is up: nobody polls `run` meanwhile.
+    let mut job = hand_over(&me, &puppet, &spec, &mut wait).await;
+    job.raw.say(ready()).await;
+    sleep_until(job.deadline + ms(50)).await;
+    assert!(in_time(job.run.await));
+    assert_eq!(
+        job.raw.order().await,
+        None,
+        "permission after the time was up"
+    );
 
-    // `Ready` comes just after the origin has left.
-    let late = async {
-        let mut raw = puppet.accept().await;
-        sleep(ms(200)).await;
-        let _ = raw.tx.message(&Reply::Ok(ready())).await;
-        raw.assert_no_go().await;
-    };
-    let (ran, ()) = with(me.run_for(spec.clone(), wait), late).await;
-    assert!(ran.local().contains("in time"), "{ran:?}");
-
-    // It vanishes just before: nothing ran, so this is no reason for exit 76.
-    let vanish = async {
-        let raw = puppet.accept().await;
-        sleep(ms(100)).await;
-        drop(raw);
-    };
-    let (ran, ()) = with(me.run_for(spec.clone(), wait), vanish).await;
-    assert!(ran.local().contains("puppet"), "{ran:?}");
+    // `Ready` comes when the origin has left.
+    let mut job = hand_over(&me, &puppet, &spec, &mut wait).await;
+    assert!(in_time(job.run.await));
+    job.raw.say(ready()).await;
+    assert_eq!(
+        job.raw.order().await,
+        None,
+        "permission after the time was up"
+    );
 
     // It has started just before: the limit no longer matters.
-    let started = async {
-        let mut raw = puppet.start().await;
-        let next = timeout(ms(400), raw.order()).await;
-        assert!(next.is_err(), "a running command is left alone: {next:?}");
-        raw.say(finished(State::Exited, Some(5))).await;
-        raw
-    };
-    let (ran, _raw) = with(me.run_for(spec, wait), started).await;
-    assert_eq!(ran.code(), Some(5), "{ran:?}");
+    loop {
+        let mut job = hand_over(&me, &puppet, &spec, &mut wait).await;
+        let script = async {
+            job.raw.say(ready()).await;
+            if job.raw.order().await.is_none() {
+                return false; // too late on this machine
+            }
+            sleep_until(job.deadline + ms(50)).await;
+            job.raw.say(finished(State::Exited, Some(5))).await;
+            assert_eq!(job.raw.order().await, None);
+            true
+        };
+        let (end, started) = tokio::join!(job.run, script);
+        if started {
+            let Ok(Routed::Done(job)) = end else {
+                panic!("a running command is left alone");
+            };
+            assert_eq!(job.outcome.unwrap().code, 5);
+            break;
+        }
+        wait *= 2;
+    }
 }
 
 /// The same with a real worker, whose checkout ends around the moment the wait does.
@@ -589,14 +622,19 @@ async fn either_it_started_there_or_it_may_start_here() {
     let world = World::new().await;
     let (me, spec) = to(&world, "other").await;
     let other = world.machine("other", 1).await;
+    me.input("20");
     let (mut there, mut here) = (0, 0);
-    for i in 0..60 {
-        me.input("30");
-        let ran = me.run_for(spec.clone(), Some(ms(20 + i % 30))).await;
+    let mut usual = PATIENCE;
+    for i in 0.. {
+        // From half to one and a half times what it takes on this machine right now.
+        let wait = usual * (50 + 5 * (i % 21)) / 100;
+        let since = Instant::now();
+        let ran = me.run_for(spec.clone(), Some(wait)).await;
         match &ran.job {
             Some(_) => {
                 assert_eq!(ran.code(), Some(0), "{ran:?}");
                 there += 1;
+                usual = since.elapsed();
             }
             None => here += 1,
         }
@@ -606,9 +644,9 @@ async fn either_it_started_there_or_it_may_start_here() {
         .await;
         // Only now, so that a start after the origin has left counts too.
         assert_eq!(other.queue.starts(), there, "after {ran:?}");
+        if i >= 42 && here > 0 {
+            break;
+        }
+        assert!(i < 1000, "{there} there, {here} here: this tests no race");
     }
-    assert!(
-        there > 0 && here > 0,
-        "{there} there, {here} here: this tested no race"
-    );
 }

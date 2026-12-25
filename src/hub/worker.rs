@@ -17,7 +17,7 @@ use tokio::{
 use super::{
     NetRequest, Node, Order, Progress, Repo, listen_ip,
     net::{self, Link, Rx, Tx},
-    passed, random_id, same_var, valid_id,
+    passed, random_id, valid_id,
     workspace::{Cache, Tree},
 };
 use crate::{
@@ -89,7 +89,7 @@ async fn run(
     let pull = spec.pull;
     let spec = JobSpec {
         dir: String::new(), // `prepare` decides
-        env: environment(&node.config.fleet.env_pass, &spec.env),
+        env: passed(&node.config.fleet.env_pass, &spec.env),
         session: None,
         require: Requirements::default(),
         pull: Vec::new(),
@@ -164,16 +164,6 @@ fn commit(id: &str) -> bool {
 fn inside(path: &str) -> bool {
     let plain = |c| matches!(c, Component::Normal(_) | Component::CurDir);
     !path.is_empty() && !path.contains('\0') && Path::new(path).components().all(plain)
-}
-
-/// What the daemon itself was started with, plus the variables that both machines let through.
-fn environment(pass: &[String], sent: &[(String, String)]) -> Vec<(String, String)> {
-    let sent = passed(pass, sent);
-    std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| !sent.iter().any(|(s, _)| same_var(s, k)))
-        .chain(sent.iter().cloned())
-        .collect()
 }
 
 /// Where a job runs. Kept until its files are sent back, which is after the queue is done with it.
@@ -388,16 +378,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_worker_applies_its_own_env_pass() {
-        let sent = [("CI", "1"), ("LD_PRELOAD", "evil.so")].map(|(k, v)| (k.into(), v.into()));
-        let env = environment(&["CI".into()], &sent);
-        let get = |k| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("CI"), Some("1"));
-        assert_eq!(get("LD_PRELOAD"), None);
-        assert_eq!(env.iter().filter(|(k, _)| k == "CI").count(), 1);
-        assert!(env.len() > 1, "a command needs the worker's own PATH");
-    }
     /// Whatever the queue does with a cancelled job, and however late.
     #[tokio::test]
     async fn without_permission_there_is_nothing_to_start() {

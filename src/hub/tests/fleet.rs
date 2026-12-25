@@ -8,7 +8,7 @@ use super::fakes::*;
 use crate::{
     config::{Config, Paths, Size},
     daemon::{Output, Queue, Relay},
-    hub::{Hub, join},
+    hub::{Hub, join, net},
     proto::*,
 };
 
@@ -182,10 +182,12 @@ async fn files_come_back() {
     me.input(&big);
     let mut spec = me.spec(&["exit", "0"]);
     spec.require.node = Some("other".into());
-    spec.pull = vec!["dist/**".into()];
+    spec.pull = vec![["dist", "**"].join(std::path::MAIN_SEPARATOR_STR)]; // as typed here
     assert_eq!(me.run(spec.clone()).await.code(), Some(0));
     let pulled = me.repo.join("../pulled");
     assert!(std::fs::read_to_string(&pulled).unwrap() == big);
+    let asked = std::fs::read_to_string(me.repo.join("../asked")).unwrap();
+    assert_eq!(asked, format!("{} in sub", spec.pull[0]));
 
     // The command worked, but whoever goes on now would use old files.
     spec.pull = vec!["bad".into()];
@@ -249,7 +251,7 @@ async fn a_slow_reader_costs_no_memory_and_loses_nothing() {
         })
         .await;
         // Longer than the silence after which a peer counts as lost.
-        sleep(ms(2_500)).await;
+        sleep(net::SILENCE + ms(500)).await;
         let taken = other.queue.read.load(SeqCst) as usize;
         assert!(
             taken < FLOOD / 2,

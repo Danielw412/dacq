@@ -67,9 +67,16 @@ pub struct Snapshot {
     pub rel_dir: String,
 }
 
-/// Unpacks a [`Tree::collect`] stream under `root`. Refuses anything that would land outside it.
-pub async fn extract(tar: &mut (dyn AsyncRead + Send + Unpin), root: &Path) -> Result<()> {
-    Ok(archive::extract(tar, root).await?)
+/// Unpacks a [`Tree::collect`] stream under `root`. The machine that sent it does not decide what is
+/// written here: a file is refused unless it matches `globs` as seen from `rel_dir`, and lands below `root`.
+pub async fn extract(
+    tar: &mut (dyn AsyncRead + Send + Unpin),
+    root: &Path,
+    globs: &[String],
+    rel_dir: &str,
+) -> Result<()> {
+    let wanted = archive::Patterns::new(globs, rel_dir)?;
+    Ok(archive::extract(tar, root, wanted).await?)
 }
 
 /// Runs file work that can be slow on another thread.

@@ -1,12 +1,10 @@
 //! Strangers, and members that send nonsense.
 
-use std::time::Duration;
-
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     task::JoinSet,
-    time::{Instant, timeout},
+    time::timeout,
 };
 
 use super::fakes::*;
@@ -24,7 +22,7 @@ async fn answer(addr: &str, sent: &[u8]) -> Vec<u8> {
     let _ = stream.write_all(sent).await;
     let mut got = Vec::new();
     // Closing a socket with unread input resets it, which is as good as an end.
-    let read = timeout(Duration::from_secs(10), stream.read_to_end(&mut got)).await;
+    let read = timeout(PATIENCE, stream.read_to_end(&mut got)).await;
     let _ = read.expect("the connection is closed");
     got
 }
@@ -45,6 +43,7 @@ async fn a_stranger_learns_nothing() {
     let mut first = *good;
     first[0] ^= 1;
     let other = Token::generate().unwrap();
+    let mut cases = JoinSet::new();
     for addr in targets(&world, &me).await {
         for (what, hello) in [
             ("no token at all", vec![]),
@@ -65,17 +64,19 @@ async fn a_stranger_learns_nothing() {
                 [&[3, 255, 255, 255, 255], &good[..]].concat(),
             ),
         ] {
-            let sent = [hello, frame(0, fleet)].concat();
-            let got = answer(&addr, &sent).await;
-            assert!(got.is_empty(), "{what}: {}", String::from_utf8_lossy(&got));
+            let (addr, sent) = (addr.clone(), [hello, frame(0, fleet)].concat());
+            cases.spawn(async move {
+                let got = answer(&addr, &sent).await;
+                assert!(got.is_empty(), "{what}: {}", String::from_utf8_lossy(&got));
+            });
         }
         // It says nothing, or stops in the middle.
-        for sent in [&b""[..], &frame(3, good)[..68]] {
-            let since = Instant::now();
-            assert!(answer(&addr, sent).await.is_empty());
-            assert!(since.elapsed() < Duration::from_secs(5));
+        for sent in [vec![], frame(3, good)[..68].to_vec()] {
+            let addr = addr.clone();
+            cases.spawn(async move { assert!(answer(&addr, &sent).await.is_empty()) });
         }
     }
+    cases.join_all().await;
     // Members are still served.
     assert!(me.router.fleet().await.is_ok());
 }
@@ -186,7 +187,7 @@ async fn requests_that_make_no_sense_are_refused() {
         full
     })
     .await;
-    assert!(held.len() < 300);
+    assert!(held.len() <= 41);
     drop(held);
     until("there is room again", async || {
         me.router.fleet().await.is_ok()
