@@ -4,9 +4,6 @@
 //! The commands under test are this same binary: see [`child`]. Each such process connects to its test
 //! and holds the connection, so the test knows when it has started and when it is dead.
 
-// The Windows half is still a stub. Its implementation removes this line.
-#![cfg(not(windows))]
-
 use std::{
     env,
     ffi::OsString,
