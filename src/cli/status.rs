@@ -146,7 +146,10 @@ fn job_row(j: &Job, now: u64) -> Row {
                 Class::Heavy => "heavy".into(),
                 Class::Light => "light".into(),
             },
-            Size(j.budget).to_string(),
+            match j.budget {
+                0 => "-".into(), // another machine decides
+                b => Size(b).to_string(),
+            },
             clip(project, 16),
             command(&j.spec.argv),
         ],

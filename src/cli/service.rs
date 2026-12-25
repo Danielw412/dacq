@@ -196,6 +196,7 @@ mod tests {
         assert_eq!(refusal(&[], true, 0), None);
         let sent = Job {
             node: Some("linuxbox".into()),
+            budget: 0,
             ..fake::job("k3f9", "npm test")
         };
         let jobs = [sent, fake::job("k3fa", "cargo bench")];
@@ -203,7 +204,7 @@ mod tests {
 nothing was changed, because this stops the daemon, which would cancel 2 jobs:
 
 ID    STATE    TIME  CLASS  MEM   PROJECT  COMMAND
-k3f9  running  5s    heavy  1 GB  shop     npm test
+k3f9  running  5s    heavy  -     shop     npm test
       on linuxbox
 k3fa  running  5s    heavy  1 GB  shop     cargo bench
 
