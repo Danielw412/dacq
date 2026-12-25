@@ -1,11 +1,25 @@
 //! The command line. Each command lives in its own file and returns the exit code; an error is a mistake
 //! that kept dacq from running anything, and exits 125.
 
-use std::ffi::OsString;
+use std::{
+    ffi::OsString,
+    fmt::Display,
+    io::{self, IsTerminal, Write},
+    time::Duration,
+};
 
-use crate::proto::exit;
+use anyhow::{Context, Result};
+use lexopt::prelude::*;
+
+use crate::{
+    client::Client,
+    config::Paths,
+    proto::{Job, State, exit},
+    wire::Kind,
+};
 
 mod agents;
+mod args;
 mod cancel;
 mod daemon;
 mod doctor;
@@ -53,12 +67,91 @@ pub fn main() -> i32 {
         Err(e) => Err(e.into()),
     };
     result.unwrap_or_else(|e| {
-        eprintln!("dacq: {e:#}");
+        say(format_args!("{e:#}"));
         exit::USAGE
     })
 }
 
-async fn dispatch(mut args: Vec<OsString>) -> anyhow::Result<i32> {
+async fn connect() -> Result<Client> {
+    Ok(Client::connect(&Paths::find()?).await?)
+}
+
+/// The only argument of `wait` and `cancel`. None means that help was asked for.
+fn job_id(mut p: lexopt::Parser) -> Result<Option<String>> {
+    let mut id = None;
+    while let Some(arg) = p.next()? {
+        match arg {
+            Short('h') | Long("help") => return Ok(None),
+            Value(v) if id.is_none() => id = Some(v.string()?),
+            _ => return Err(arg.unexpected().into()),
+        }
+    }
+    id.context("which job? `dacq status` lists them").map(Some)
+}
+
+/// Tells the user something. Losing stderr is no reason to stop, so this does not panic as eprintln does.
+fn say(message: impl Display) {
+    let _ = writeln!(io::stderr(), "dacq: {message}");
+}
+
+/// Prints a command's result. A reader that has seen enough, such as `head`, is not a failure.
+fn show(text: &str) -> io::Result<()> {
+    match copy(Kind::Stdout, text.as_bytes()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => r,
+    }
+}
+
+/// Passes on a job's output as it is.
+fn copy(kind: Kind, bytes: &[u8]) -> io::Result<()> {
+    fn write(mut to: impl Write + IsTerminal, bytes: &[u8]) -> io::Result<()> {
+        if cfg!(windows) && to.is_terminal() {
+            // A Windows console refuses anything that is not UTF-8.
+            to.write_all(String::from_utf8_lossy(bytes).as_bytes())?;
+        } else {
+            to.write_all(bytes)?;
+        }
+        to.flush()
+    }
+    match kind {
+        Kind::Stderr => write(io::stderr().lock(), bytes),
+        _ => write(io::stdout().lock(), bytes),
+    }
+}
+
+/// The exit code for a job that ran without us. Says so if it is not the command's own.
+fn conclude(job: &Job) -> i32 {
+    let id = &job.id;
+    match (job.state, job.outcome) {
+        (State::Exited, Some(o)) => {
+            if o.code == exit::TIME_LIMIT && job.spec.time_limit_ms.is_some() {
+                say(format_args!("job {id} was stopped at its time limit"));
+            }
+            o.code
+        }
+        (State::Cancelled | State::Expired, _) => {
+            say(format_args!("job {id} was cancelled"));
+            exit::CANCELLED
+        }
+        _ => {
+            say(format_args!("job {id} was lost, so its result is unknown"));
+            exit::INFRASTRUCTURE
+        }
+    }
+}
+
+/// A length of time in at most two units, such as "1m12s".
+fn span(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m{:02}s", s / 60, s % 60),
+        3600..86400 => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        _ => format!("{}d{:02}h", s / 86400, s / 3600 % 24),
+    }
+}
+
+async fn dispatch(mut args: Vec<OsString>) -> Result<i32> {
     if args.is_empty() {
         print!("{HELP}");
         return Ok(0);
@@ -87,5 +180,36 @@ async fn dispatch(mut args: Vec<OsString>) -> anyhow::Result<i32> {
             Ok(0)
         }
         _ => anyhow::bail!("unknown command {name:?}; `dacq help` lists them"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{client::fake, proto::Outcome};
+
+    #[test]
+    fn spans() {
+        for (secs, want) in [(0, "0s"), (72, "1m12s"), (3600, "1h00m"), (90_000, "1d01h")] {
+            assert_eq!(span(Duration::from_secs(secs)), want);
+        }
+    }
+
+    #[test]
+    fn a_job_that_is_over_has_an_exit_code() {
+        let ended = |state, code: Option<i32>| {
+            conclude(&Job {
+                state,
+                outcome: code.map(|code| Outcome {
+                    code,
+                    ..Outcome::default()
+                }),
+                ..fake::job("a1", "npm test")
+            })
+        };
+        assert_eq!(ended(State::Exited, Some(3)), 3);
+        assert_eq!(ended(State::Exited, Some(124)), 124);
+        assert_eq!(ended(State::Cancelled, Some(143)), 130);
+        assert_eq!(ended(State::Lost, None), 76);
     }
 }

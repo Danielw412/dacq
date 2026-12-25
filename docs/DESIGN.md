@@ -69,6 +69,10 @@ ticket is *parked*: it keeps its place. Running the same command again from the 
 session reclaims it. A parked ticket never blocks others; it is skipped while nobody is there to run
 it. It expires after `park_ttl` (10 min).
 
+The session is the ID that Claude Code, Codex, OpenCode or Antigravity puts in the environment of the
+commands it runs; without one, command and directory decide. A lease carries at most 4 KB of the command
+line, since the daemon only shows it.
+
 ### Nesting
 
 `DACQ_JOB` is set in the environment of every job. `run` inside a job runs the command directly. Any
@@ -173,6 +177,9 @@ that placed the job can tell whether it started, so the client never decides thi
 
 Failures: hub unreachable, or worker lost **before** the command started: run locally. Worker lost
 **after** it started: exit 76. Never silently run a command twice.
+
+`--where` binds the origin too: if it names another OS, architecture or node, the client exits 125 (or 75
+once `--max-wait` has passed) instead of running the command locally.
 
 ### Security
 
