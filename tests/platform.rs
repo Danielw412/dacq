@@ -706,7 +706,7 @@ mod linux {
             s.stdin = Stdio::piped();
             s.stdout = Stdio::piped();
             s.env.push(("PS1".into(), "$ ".into()));
-            s.env.push(("SHELL".into(), "/bin/sh".into()));
+            s.env.push(("SHELL".into(), "/bin/bash".into()));
             let mut script = Process::start(s).unwrap();
             Terminal {
                 keys: script.take_stdin().unwrap(),
@@ -753,6 +753,27 @@ mod linux {
         let _both = door.take(2).await;
         t.type_in("\x03").await;
         assert_eq!(t.script.wait().await.unwrap().code, 41);
+    }
+
+    /// `dacq run -- X | less`: less needs the keyboard, so X gets the terminal only if it asks.
+    #[tokio::test]
+    async fn the_rest_of_a_pipeline_keeps_the_terminal() {
+        let door = Door::open().await;
+        let reader = r#"sh -c 'trap "" INT; read x </dev/tty; echo got-$x; cat >/dev/null'"#;
+        let pipeline = format!("set -o pipefail; {} | {reader}", line());
+        let mut t = Terminal::open(&pipeline, door.spec("dacq count"));
+        let _both = door.take(2).await;
+        t.type_in("key\n").await;
+        t.shows("got-key").await;
+        // This one reaches only dacq, which passes it on.
+        t.type_in("\x03").await;
+        assert_eq!(t.script.wait().await.unwrap().code, 41);
+
+        let mut t = Terminal::open(&format!("{} | cat", line()), spec("dacq upper"));
+        t.type_in("asks\n").await;
+        t.shows("ASKS").await;
+        t.type_in("\x04").await;
+        assert_eq!(t.script.wait().await.unwrap().code, 0);
     }
 
     #[tokio::test]

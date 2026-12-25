@@ -411,7 +411,9 @@ fn split(dacq: pid_t, low_priority: bool) -> io::Result<()> {
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as c_ulong);
         let caller = libc::getpgrp();
         let tty = (0..3).find(|&fd| libc::tcgetpgrp(fd) >= 0);
-        let foreground = tty.is_some_and(|fd| libc::tcgetpgrp(fd) == caller);
+        // In a pipeline, such as `dacq run -- X | less`, another program may need the terminal. X then
+        // gets it when it asks: see `Guard::stopped`.
+        let foreground = libc::tcgetpgrp(0) == caller && libc::tcgetpgrp(1) == caller;
         // Whoever kills dacq's process group must not take the guard with it.
         libc::setpgid(0, 0);
 
@@ -496,11 +498,9 @@ enum Stage {
 
 impl Guard {
     fn run(mut self) -> ! {
-        // SAFETY: the name is a C string. SIGCHLD could be ignored, and then there is nothing to wait for.
-        unsafe {
-            libc::prctl(libc::PR_SET_NAME, c"dacq-guard".as_ptr());
-            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
-        }
+        // For people, and so that `killall -9 dacq` leaves somebody to clean up.
+        // SAFETY: the name is a C string.
+        unsafe { libc::prctl(libc::PR_SET_NAME, c"dacq-guard".as_ptr()) };
         let start = stat(self.pid).map_or(0, |s| s.start);
         let mut stage = Stage::Running;
         let mut deadline = None;
