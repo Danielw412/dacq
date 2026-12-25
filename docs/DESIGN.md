@@ -55,6 +55,9 @@ Both paths use `proc`.
    process tree is gone, and kills the tree if it is still alive after 5 s. If `Started` never came, it
    releases at once.
 
+A client that is stuck loses its lease: 10 s to take an event, 30 s from `Granted` to `Started`. While the
+connection is open and the command runs, nothing else ends a lease.
+
 `dacq cancel` on a running lease sends `Cancelled` to the client, which kills its own tree, reports
 `Finished` and exits 130. The daemon steps in only if `Finished` has not come after 15 s.
 
@@ -101,17 +104,21 @@ makes it testable, so keep it that way.
   Default is heavy; a command becomes light on request or once history shows it is short and small
   (p90 under 20 s and 400 MB, after 3 runs).
 - **Order.** First come, first served per class. A later job may start first only if it cannot delay
-  an earlier one (backfill). A blocked heavy job reserves its slots and memory, so small jobs cannot
-  starve it.
+  an earlier one (backfill). In its own class it may pass only jobs that wait for a lock, and only if
+  all of them would still fit beside it. The first job in each line, and those that wait for a lock,
+  keep their memory from every later job, so small jobs cannot starve a heavy one.
 - **Memory.** A job needs a budget: explicit, else learned p90 peak x 1.2, else a class default. It
   starts if `MemAvailable - unmaterialised budgets - budget >= mem_floor`. A job's unmaterialised
   budget is its budget minus its current RSS, for its first 60 s, then zero.
 - **Pressure.** On Linux, no new job while PSI memory `some avg10` exceeds `mem_pressure_max`.
 - **CPU.** No *additional* heavy job while CPU idle is under `cpu_idle_min`.
 - **Temperature.** If `temp_max` is set, no *additional* heavy job above it.
-- **Settle.** After starting a heavy job, wait `settle` (3 s) before the next, so metrics catch up.
+- **Settle.** After starting a heavy job, wait `settle` (3 s) before an additional one, so metrics catch
+  up. "Additional" always means that another heavy job runs; light ones do not count. A job that was
+  passed by a later one is spared the CPU, temperature and settle gates, or the later one would delay it.
 - **No external deadlock.** With none of our jobs running, CPU and temperature gates do not apply, and
-  memory gates relax after `mem_patience` (2 min) unless available memory is under a hard 256 MB.
+  memory gates relax after `mem_patience` (2 min) unless available memory is under a hard 256 MB. The
+  two minutes go on while a client is away with a parked ticket.
 - **Exclusive key.** Jobs with the same `lock_key` never overlap. Off by default.
 - **Every wait has a reason** a person can read: "waiting for memory: needs 2.0 GB, 1.1 GB free".
 
@@ -147,9 +154,21 @@ first frame is a `proto::Request`; the replies to each are documented there. JSO
 `proto::Reply`, so an error can always be told apart. `Lease` and `Offload` reply with a sequence of
 `Event`s, each wrapped the same way.
 
-State is a directory of small files: a JSONL history used for learning, and one log file per daemon-run
-job, with size and age limits. No database. After a restart the daemon must not over-admit: it
-re-adopts live trees from its state and marks dead ones `lost`.
+State is a directory of small files: a JSONL history used for learning (1 MB), the jobs that have not
+ended, and the output of daemon-run jobs. Of each job's output the first 4 MB and at least the last 4 MB
+are kept, for 7 days and up to 100 MB in all. No database. On a full disk history and output get lost,
+never jobs. A caller's environment is never stored or shown.
+
+After a restart the daemon must not over-admit: it re-adopts live trees from its state and marks dead ones
+`lost`. Until that is done it admits nothing. A daemon that is told to stop ends the jobs it runs itself
+and closes every connection; clients' jobs go on, and count in the next daemon.
+
+Learned budgets and classes are per command and repository, whichever worktree it runs in. Runs that
+failed may have stopped early: without a good one they never lower a budget, and only good ones count
+towards the 3 runs that make a command light. Nothing is learned from jobs of other nodes: the queue does
+not know their repository.
+
+A daemon-run job whose command could not be started ends with code 125, a reason and no `started_ms`.
 
 ## Fleet (`hub`)
 
