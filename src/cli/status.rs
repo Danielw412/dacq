@@ -134,7 +134,14 @@ fn job_row(j: &Job, now: u64) -> Row {
     notes.extend(j.node.as_ref().map(|n| format!("on {n}")));
     // Both separators, since a job may come from the other kind of machine.
     let dir = j.spec.dir.trim_end_matches(['/', '\\']);
-    let project = dir.rsplit(['/', '\\']).next().unwrap_or_default();
+    let project = if j.spec.label.project.is_empty() {
+        dir.rsplit(['/', '\\']).next().unwrap_or_default()
+    } else {
+        &j.spec.label.project
+    };
+    if !j.spec.label.purpose.is_empty() {
+        notes.push(j.spec.label.purpose.clone());
+    }
     Row {
         cells: [
             j.id.clone(),
@@ -302,6 +309,7 @@ mod tests {
             hub: "linuxbox:7711".into(),
             nodes: vec![state("desktop", true), state("lapless", false)],
             queued: 2,
+            waiting: vec![],
         };
         let got = render(&here, &[done, old], Some(&fleet), NOW);
         let want = "\
@@ -339,6 +347,7 @@ lapless  -      -      -    -       -     offline for 3m20s
                 online: true,
             }],
             queued: 0,
+            waiting: vec![],
         };
         let got = render(&here, &[], Some(&fleet), NOW);
         assert!(

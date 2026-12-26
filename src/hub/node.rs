@@ -81,6 +81,7 @@ fn summary(job: Job) -> Job {
     let short = |a: String| a.chars().take(100).collect();
     Job {
         spec: JobSpec {
+            label: job.spec.label.display(),
             argv: job.spec.argv.into_iter().take(20).map(short).collect(),
             dir: job.spec.dir,
             ..JobSpec::default()

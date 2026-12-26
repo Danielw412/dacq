@@ -1,5 +1,22 @@
 use super::*;
 
+#[tokio::test]
+async fn a_run_from_a_subdirectory_shows_the_repository_and_purpose() {
+    let b = bench();
+    let repo = b.dir.0.path().join("storefront");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let mut job = spec(&["npm", "test"]);
+    job.dir = repo.join("src").display().to_string();
+    job.label.purpose = "Check login retries".into();
+    let mut lease = b.lease(job).await;
+    let id = lease.granted().await;
+    let saved = b.daemon.job(&id).unwrap();
+    assert_eq!(saved.spec.label.project, "storefront");
+    assert_eq!(saved.spec.label.purpose, "Check login retries");
+    lease.finished(0).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_lease_from_start_to_end() {
     let b = bench();
@@ -292,9 +309,16 @@ async fn a_parked_place_is_kept_skipped_and_reclaimed() {
     holder.finished(0).await;
     other.granted().await;
     // Its owner is back, and before all who came later.
-    let mut p = b.lease_for(wanted(), Some(90_000)).await;
+    let mut retry = wanted();
+    retry.label.project = "shop".into();
+    retry.label.purpose = "Check login retries".into();
+    let mut p = b.lease_for(retry, Some(90_000)).await;
     let (same, position, _) = p.queued().await;
     assert_eq!((&same, position), (&id, 1));
+    assert_eq!(
+        b.daemon.job(&id).unwrap().spec.label.purpose,
+        "Check login retries"
+    );
     other.finished(0).await;
     assert_eq!(p.granted().await, id);
     p.finished(0).await;

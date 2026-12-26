@@ -30,6 +30,8 @@ code are the command's own.
 
   dacq run [options] -- command args...
 
+  --purpose TEXT    what you build or verify (public, up to 80 characters)
+  --project NAME    override the repository name (up to 48 characters)
   --max-wait 90s    give up waiting after this long and exit 75; the place in
                     line is kept for the same command from the same directory
   --time-limit 20m  stop the command after this long and exit 124

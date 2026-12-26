@@ -116,7 +116,9 @@ async fn a_burst_spreads_out_and_the_rest_waits_in_line() {
     })
     .await;
     let release = world.dir.path().join("release");
-    let spec = me.spec(&["until", release.to_str().unwrap()]);
+    let mut spec = me.spec(&["until", release.to_str().unwrap()]);
+    spec.label.project = "shop".into();
+    spec.label.purpose = "Check login retries".into();
     let check = async {
         until("every slot is used", async || {
             a.queue.starts() + b.queue.starts() == 3
@@ -124,7 +126,13 @@ async fn a_burst_spreads_out_and_the_rest_waits_in_line() {
         .await;
         sleep(ms(300)).await; // some heartbeats
         assert_eq!((a.queue.starts(), b.queue.starts()), (2, 1));
-        assert_eq!(me.router.fleet().await.unwrap().queued, 2);
+        let fleet = me.router.fleet().await.unwrap();
+        assert_eq!(fleet.queued, 2);
+        assert_eq!(fleet.waiting.len(), 2);
+        for waiting in fleet.waiting {
+            assert_eq!(waiting.origin, "me");
+            assert_eq!(waiting.label, spec.label);
+        }
         std::fs::write(&release, "").unwrap();
     };
     let run = || me.run(spec.clone());
@@ -145,6 +153,8 @@ async fn only_env_pass_travels_and_secrets_stay_out_of_the_fleet_view() {
         .machine_with("strict", 1, |c| c.fleet.env_pass = vec!["CI".into()])
         .await;
     let mut spec = me.spec(&["env"]);
+    spec.label.project = "shop".into();
+    spec.label.purpose = "Check login retries".into();
     spec.require.node = Some("strict".into());
     let env = [("CI", "yes"), ("NO_COLOR", "mine"), ("API_KEY", "hunter2")];
     spec.env = env.map(|(k, v)| (k.into(), v.into())).to_vec();
@@ -164,6 +174,8 @@ async fn only_env_pass_travels_and_secrets_stay_out_of_the_fleet_view() {
             let mut jobs = fleet.nodes.iter().flat_map(|n| &n.node.jobs);
             jobs.any(|j| {
                 assert!(j.spec.env.is_empty(), "{j:?}");
+                assert_eq!(j.spec.label.project, "shop");
+                assert_eq!(j.spec.label.purpose, "Check login retries");
                 j.spec.argv[0] == "until"
             })
         })

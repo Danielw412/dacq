@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     config::{Config, Paths},
-    proto::{Class, Fleet, NodeState, NodeStatus, Reply, now_ms},
+    proto::{Class, Fleet, NodeState, NodeStatus, Reply, WaitingJob, now_ms},
 };
 
 /// After a start, the time in which every node that is up has connected again: one attempt that fails
@@ -133,6 +133,15 @@ impl Shared {
             hub: self.name.clone(),
             nodes,
             queued: state.queue.len() as u32,
+            waiting: state
+                .queue
+                .iter()
+                .take(50)
+                .map(|w| WaitingJob {
+                    origin: w.request.origin.clone(),
+                    label: w.request.label.display(),
+                })
+                .collect(),
         }
     }
 
@@ -347,6 +356,7 @@ mod tests {
     fn request(origin: &str, weight: u32) -> PlaceRequest {
         PlaceRequest {
             origin: origin.into(),
+            label: Default::default(),
             require: Requirements::default(),
             class: Class::Heavy,
             weight,

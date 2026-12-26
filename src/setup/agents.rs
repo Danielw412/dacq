@@ -21,16 +21,18 @@ const END: &str = "<!-- dacq:end -->";
 const RULE: &str = r#"<!-- dacq:start (written by `dacq agents install`, which overwrites changes made in here) -->
 ## Heavy commands go through dacq
 
-Several coding agents share this machine. Put `dacq run --` in front of heavy commands. They then wait
-until there is room, instead of slowing everything down:
+Several coding agents share this machine. Queue heavy commands with a short purpose in the same call.
+In 80 characters or fewer, name the feature and what should happen or what you are building.
+The fleet sees this text. Leave out secrets, paths and private details. dacq finds the repository
+name. Use `--project NAME` to override it if needed.
 
-    dacq run -- npm test
+    dacq run --purpose "Verify login locks after five failed attempts" -- npm test
 
 - Heavy: builds, test suites, type checks, linting a whole project, package installs, benchmarks.
 - Not for quick commands (git, ls, grep, one small test) or anything that keeps running (dev servers,
   watch mode).
 - Output and exit code are the command's own. Pipes and `&&` need a shell inside:
-  `dacq run -- bash -c "npm ci && npm test"`.
+  `dacq run --purpose "Check that checkout tests pass on a clean install" -- bash -c "npm ci && npm test"`.
 - `dacq: job ... is number 2 in line` is normal. Let it wait. Do not cancel it, start it again or run it
   without dacq.
 - Run it in the background: waiting and running both count towards your tool's time limit. Only if your
@@ -48,8 +50,9 @@ const LAST: &str = "- If there is no `dacq` command";
 /// For machines that should send work away. A job on another machine lacks more than one may think, and
 /// an agent that does not know this would look for the mistake in the code.
 const OFFLOAD: &str = r#"- Add `--offload` to tests, type checks, linting and builds that only have to pass:
-  `dacq run --offload -- npm test`. When this machine is full, they run on another one, mostly Linux, on a
-  copy of the repository with your changes. New files that git does not ignore are copied too.
+  `dacq run --offload --purpose "Check that cart totals include tax" -- npm test`. When full, dacq can
+  run them on another machine, usually Linux, on a copy of the repository with your changes. New files
+  that git does not ignore are copied too.
 - No `--offload` for package installs, or if the command needs this operating system, a service on this
   machine, variables you set, or files that git ignores, such as `.env`. What it writes stays there, so
   none either if you need its files, unless you name them: `--pull "dist/**"`.
@@ -336,7 +339,7 @@ mod tests {
         let edit = install(&file, false).unwrap().unwrap();
         let diff = edit.diff();
         assert!(diff.starts_with("- <!-- dacq:start v0 -->\n- old\n"));
-        assert!(diff.contains("\n+     dacq run -- npm test\n"));
+        assert!(diff.contains("\n+     dacq run --purpose \"Verify login locks after five failed attempts\" -- npm test\n"));
         edit.apply().unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),

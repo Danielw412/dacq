@@ -59,8 +59,19 @@ fn help_and_mistakes() {
     assert!(out(&help).contains("dacq run -- npm test"));
 
     for command in [
-        "run", "submit", "wait", "logs", "cancel", "status", "doctor", "agents", "daemon",
-        "service", "pause", "resume",
+        "run",
+        "submit",
+        "wait",
+        "logs",
+        "cancel",
+        "status",
+        "doctor",
+        "agents",
+        "daemon",
+        "service",
+        "pause",
+        "resume",
+        "dashboard",
     ] {
         let help = home.dacq(&[command, "--help"]);
         assert!(help.status.success(), "{command}");
@@ -114,7 +125,9 @@ fn agents_get_the_rule_under_dacq_home() {
 
     let dry = home.dacq(&["agents", "install", "--dry-run"]);
     assert!(dry.status.success());
-    assert!(out(&dry).contains("+     dacq run -- npm test"));
+    assert!(out(&dry).contains(
+        "+     dacq run --purpose \"Verify login locks after five failed attempts\" -- npm test"
+    ));
     assert_eq!(fs::read(&file).unwrap(), b"Be kind.\r\n");
 
     assert!(out(&home.dacq(&["agents", "install"])).contains("added"));
@@ -132,7 +145,9 @@ fn agents_get_the_rule_under_dacq_home() {
     home.dacq(&["agents", "install"]);
     assert!(out(&home.dacq(&["agents", "status"])).contains("has the rule"));
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("dacq run --offload -- npm test"));
+    assert!(text.contains(
+        "dacq run --offload --purpose \"Check that cart totals include tax\" -- npm test"
+    ));
     fs::write(&config, "nonsense").unwrap();
     assert_eq!(home.dacq(&["agents", "install"]).status.code(), Some(125));
     assert!(out(&home.dacq(&["agents", "uninstall"])).contains("removed"));

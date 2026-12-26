@@ -110,7 +110,14 @@ async fn offloaded_jobs_are_relayed() {
     let fleet = b.get::<Option<Fleet>>(Request::Fleet).await.unwrap();
     assert_eq!(fleet.unwrap().hub, "linuxbox");
 
-    let mut p = b.ask(offload("done")).await;
+    let mut request = offload("done");
+    if let Request::Offload { spec, .. } = &mut request {
+        let repo = b.dir.0.path().join("shop");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        spec.dir = repo.join("src").display().to_string();
+        spec.label.purpose = "Check login retries".into();
+    }
+    let mut p = b.ask(request).await;
     assert!(matches!(p.event().await, Event::Queued { .. }));
     assert!(matches!(p.event().await, Event::Started { node, .. } if node == "linuxbox"));
     for (kind, text) in [(Kind::Stdout, "hi\n"), (Kind::Stderr, "ho\n")] {
@@ -123,6 +130,8 @@ async fn offloaded_jobs_are_relayed() {
     assert!(job.spec.env.is_empty());
     assert!(p.r.next().await.unwrap().is_none());
     let (sent, max_wait) = lock(&hub.asked)[0].clone();
+    assert_eq!(sent.label.project, "shop");
+    assert_eq!(sent.label.purpose, "Check login retries");
     assert_eq!(sent.env.len(), 1, "the router picks what may leave");
     assert_eq!(max_wait, Some(Duration::from_secs(5)));
     // It is listed here too, with the node that ran it.

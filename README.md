@@ -73,6 +73,8 @@ Only commands launched through dacq are queued.
 | Stop a hung job after 20 minutes | `dacq run --time-limit 20m -- pytest` |
 | Leave work running and get an ID | `dacq submit -- npm test` |
 | Read output or wait for the exit code | `dacq logs ID` or `dacq wait ID` |
+| Say what a run is for | `dacq run --purpose "Check that cart totals include tax" -- npm test` |
+| Watch your machines in a browser | `dacq dashboard` |
 | Check the queue from a script | `dacq status --json` |
 | Stop your job and its subprocesses | `dacq cancel ID` |
 | Try another trusted machine when busy | `dacq run --offload -- npm test` |
@@ -87,4 +89,5 @@ A successful command alone doesn't prove the queue is active.
 - [Agent setup and operating instructions](skills/dacq/SKILL.md)
 - [Queue settings, examples and exit codes](docs/USAGE.md)
 - [Set up a Tailscale fleet](docs/FLEET.md)
+- [Watch it in the dashboard and label runs](docs/DASHBOARD.md)
 - [Design](docs/DESIGN.md) · [Contributing and releases](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

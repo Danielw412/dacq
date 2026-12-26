@@ -111,8 +111,8 @@ impl Daemon {
                 let max_wait = max_wait_ms.map(Duration::from_millis);
                 self.offload(c, spec, max_wait).await
             }
-            Request::Submit { spec } => {
-                let key = key(&spec).await;
+            Request::Submit { mut spec } => {
+                let key = identify(&mut spec, true).await;
                 let job = self.take_job(spec, key, None, None);
                 c.reply(job).await
             }
@@ -182,7 +182,7 @@ impl Daemon {
     ) -> io::Result<()> {
         let deadline = max_wait.and_then(|d| Instant::now().checked_add(d));
         spec.env.clear();
-        let key = key(&spec).await;
+        let key = identify(&mut spec, true).await;
         // Without a place there is nothing we can do for this client. It then runs its command unqueued.
         let Ok(place) = self.take_place(spec, key) else {
             return Ok(());
@@ -197,8 +197,11 @@ impl Daemon {
     }
 
     /// Gives a client the place it parked, or a new one.
-    fn take_place(&self, spec: JobSpec, key: String) -> Result<Place> {
+    fn take_place(&self, mut spec: JobSpec, key: String) -> Result<Place> {
+        // An agent can rephrase the purpose on a retry without losing its place.
+        let label = std::mem::take(&mut spec.label);
         let ticket = Sha256::digest(serde_json::to_vec(&spec)?).to_vec();
+        spec.label = label;
         let mut line = lock(&self.queue);
         let parked = line
             .live
@@ -207,6 +210,9 @@ impl Daemon {
         let oldest = parked.min_by_key(|(_, l)| l.job.borrow().created_ms);
         let id = match oldest.map(|(id, _)| id.clone()) {
             Some(id) => {
+                if let Some(live) = line.live.get(&id) {
+                    live.job.send_modify(|j| j.spec.label = spec.label);
+                }
                 line.sched.unpark(&id);
                 id
             }
@@ -341,7 +347,7 @@ impl Daemon {
     async fn offload(
         &self,
         mut c: Client<impl Duplex>,
-        spec: JobSpec,
+        mut spec: JobSpec,
         max_wait: Option<Duration>,
     ) -> io::Result<()> {
         let Some(router) = lock(&self.router).clone() else {
@@ -355,7 +361,15 @@ impl Daemon {
             // Its own task, so that a slow client does not keep it from talking to the worker. It ends
             // with this set, and that cancels the job.
             let mut run = JoinSet::new();
-            run.spawn(async move { router.run(spec, max_wait, tx).await });
+            run.spawn(async move {
+                // The worker gets an empty directory field, so resolve the name at the origin.
+                let start = Instant::now();
+                if spec.label.project.is_empty() {
+                    identify(&mut spec, false).await;
+                }
+                let left = max_wait.map(|d| d.saturating_sub(start.elapsed()));
+                router.run(spec, left, tx).await
+            });
             let done = loop {
                 select! {
                     biased;
@@ -461,14 +475,33 @@ async fn until(time: Option<Instant>) {
     }
 }
 
-/// Looks for the repository, but not for long: a dead network drive must not keep a client waiting.
-async fn key(spec: &JobSpec) -> String {
-    let (dir, argv) = (PathBuf::from(&spec.dir), spec.argv.clone());
-    let key = spawn_blocking(move || Project::find(&dir).key(&argv));
-    match timeout(Duration::from_secs(1), key).await {
-        Ok(Ok(key)) => key,
-        _ => Project::plain(&spec.dir).key(&spec.argv),
+/// Use one repository lookup for the label and, for local jobs, the learning key.
+async fn identify(spec: &mut JobSpec, learn: bool) -> String {
+    let dir = PathBuf::from(&spec.dir);
+    let argv = learn.then(|| spec.argv.clone());
+    let lookup = spawn_blocking(move || {
+        let project = Project::find(&dir);
+        let key = argv.map(|args| project.key(&args)).unwrap_or_default();
+        (project.name().to_owned(), key)
+    });
+    // A dead network drive must not keep a client waiting.
+    let (name, key) = match timeout(Duration::from_secs(1), lookup).await {
+        Ok(Ok(found)) => found,
+        _ => {
+            let plain = Project::plain(&spec.dir);
+            let key = if learn {
+                plain.key(&spec.argv)
+            } else {
+                String::new()
+            };
+            (plain.name().to_owned(), key)
+        }
+    };
+    if spec.label.project.is_empty() {
+        spec.label.project = name;
     }
+    spec.label = spec.label.display();
+    key
 }
 
 /// Sends a job's output until it ends or, without `follow`, until all there is has been sent.
