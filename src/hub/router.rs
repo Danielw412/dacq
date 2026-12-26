@@ -158,6 +158,7 @@ impl<'a> Run<'a> {
         let request = NetRequest::Place {
             request: PlaceRequest {
                 origin: self.node.name().into(),
+                label: spec.label.display(),
                 require: spec.require.clone(),
                 class: self.job.class,
                 weight: spec.weight.unwrap_or(1),

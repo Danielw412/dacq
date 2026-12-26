@@ -57,10 +57,45 @@ impl State {
     }
 }
 
+/// Short, public display text supplied at the origin. It never affects admission or execution.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobLabel {
+    pub project: String,
+    pub purpose: String,
+}
+
+impl JobLabel {
+    pub const PROJECT_LIMIT: usize = 48;
+    pub const PURPOSE_LIMIT: usize = 80;
+
+    fn is_empty(&self) -> bool {
+        self.project.is_empty() && self.purpose.is_empty()
+    }
+
+    /// Bound text from other versions too. A project is a name, never a path.
+    pub fn display(&self) -> Self {
+        let clean = |s: &str, limit| {
+            s.trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(limit)
+                .collect()
+        };
+        let name = self.project.rsplit(['/', '\\']).next().unwrap_or_default();
+        Self {
+            project: clean(name, Self::PROJECT_LIMIT),
+            purpose: clean(&self.purpose, Self::PURPOSE_LIMIT),
+        }
+    }
+}
+
 /// What a caller asks for.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JobSpec {
+    #[serde(skip_serializing_if = "JobLabel::is_empty")]
+    pub label: JobLabel,
     /// For a lease this is only shown to people: the client runs the command itself, and may have
     /// arguments that are not UTF-8.
     pub argv: Vec<String>,
@@ -216,12 +251,21 @@ pub struct NodeState {
     pub online: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitingJob {
+    pub origin: String,
+    pub label: JobLabel,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Fleet {
     pub hub: String,
     pub nodes: Vec<NodeState>,
     /// Length of the global queue.
     pub queued: u32,
+    /// First jobs still awaiting placement, in order. Older hubs report only the count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingJob>,
 }
 
 /// The first frame a local client sends. One request per connection.

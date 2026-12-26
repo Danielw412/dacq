@@ -13,7 +13,7 @@ directory, with this environment and without input. `dacq wait ID` gives its
 exit code, `dacq logs ID` its output.
 
   dacq submit [--light|--heavy] [--weight N] [--mem 2g] [--time-limit 20m]
-              [--lock KEY] -- command args...
+              [--lock KEY] [--project NAME] [--purpose TEXT] -- command args...
 
 `dacq run --help` explains the options.
 ";

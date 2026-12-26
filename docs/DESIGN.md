@@ -9,14 +9,14 @@ same PR.
 
 ## Goals
 
-- **Light.** One binary. Daemon under 10 MB RSS and about 0% CPU when idle. One thread, no HTTP stack, no
+- **Light.** One binary. Daemon under 10 MB RSS and about 0% CPU when idle. One thread, no HTTP in the daemon, no
   database. Dependencies are listed in `Cargo.toml`; each one costs build time on small laptops.
 - **Transparent.** `dacq run -- X` has X's output, exit code and signals.
 - **Never the reason work stops.** No daemon, no hub or no network means the command still runs.
 - **Local first.** Every machine protects itself. The hub only adds placement.
 - **Windows and Linux are equal.** macOS should compile; it is not a target yet.
 
-Non-goals: multi-user scheduling, containers, preemption, a web UI, running untrusted code.
+Non-goals: multi-user scheduling, containers, preemption, web control of jobs, running untrusted code.
 
 ## Scheduling on small machines
 
@@ -63,6 +63,9 @@ Agents' tools time out. With `--max-wait D`, a client that is still queued after
 ticket is *parked*: it keeps its place. Running the same command again from the same directory and
 session reclaims it. A parked ticket never blocks others; it is skipped while nobody is there to run
 it. It expires after `park_ttl` (10 min).
+
+The optional project and purpose labels have no effect on placement, learning or ticket identity.
+Reclaiming a parked ticket replaces its labels with those of the retry.
 
 The session is the ID that Claude Code, Codex, OpenCode or Antigravity puts in the environment of the
 commands it runs; without one, command and directory decide. A lease carries the first 4 KB of the command
@@ -144,7 +147,7 @@ Killing a job kills the whole tree. Nothing survives a cancel, a time limit or a
 Every connection, local or not, carries the same frames: a kind byte, a big-endian u32 length, and the
 bytes. JSON frames hold messages; output and packs travel as raw bytes. One request per connection, and
 closing a connection means "I am gone", which is how a dead client or node is noticed without
-heartbeats. There is no HTTP.
+heartbeats. These connections never carry HTTP.
 
 Locally that is a Unix socket (mode 0600, in a 0700 directory) or a named pipe (current user only). The
 first frame is a `proto::Request`; the replies to each are documented there. JSON replies are wrapped in
@@ -235,6 +238,28 @@ A node that accepts remote jobs runs commands sent over the network. So:
 - The network understands only `hub::NetRequest`, a separate type from the local `proto::Request`.
 - Frames, streams, waiting times and connection counts have limits. IDs from the network never reach a path unvalidated.
 
+## Read-only dashboard (`cli`)
+
+`dacq dashboard` is a separate foreground client on any machine with a daemon. It binds only
+to 127.0.0.1. Tailscale Serve can provide private HTTPS access under the host's tailnet policy.
+Only this client speaks HTTP, with bounded requests, timeouts and a connection limit.
+It serves an embedded page and a summary of `Request::Fleet`. A daemon without a fleet returns
+`None`, in which case the client reads `Request::Status`. A failed request leaves the last
+snapshot marked stale in the browser until a refresh succeeds.
+
+The browser polls every five seconds while visible. Concurrent viewers share a short cache.
+There is no polling without viewers. The page keeps recent CPU readings in memory in the tab.
+The summary includes program basenames and the public job labels. The viewer maps known tools
+and subcommands to fixed activity names without forwarding arguments. A running job without
+`started_ms` holds a slot but is still starting. Its elapsed time counts from creation until
+the command starts, then from launch. The origin uses the repository
+lookup for learning to name the project, or uses the caller's override. It resolves the name before
+offloading so the worker needs no origin path. The agent supplies the purpose in the same call.
+The optional `JobSpec.label` and `PlaceRequest.label` fields carry this information. The hub
+returns up to 50 labels with origins in `Fleet.waiting` alongside the total number awaiting placement.
+The dashboard translates queue reasons into fixed messages so lock keys and pause text stay private. Offline nodes
+retain their last-seen time but contribute no jobs or capacity. The demo needs no daemon.
+
 ## Workspaces (`workspace`)
 
 A remote job runs on an exact copy of the caller's working tree, dirty files included.
@@ -276,18 +301,18 @@ include = [".env.test"]              # ignored files that jobs need
 
 | Command | Owner |
 |---|---|
-| `run`, `submit`, `wait`, `logs`, `cancel`, `pause`, `resume`, `status`, `doctor`, `agents` | client |
+| `run`, `submit`, `wait`, `logs`, `cancel`, `pause`, `resume`, `status`, `dashboard`, `doctor`, `agents` | client |
 | `daemon` | core |
 | `hub`, `token` | fleet |
 | `service` | platform |
 
-`dacq run [--light|--heavy] [--weight N] [--mem 2g] [--max-wait 90s] [--time-limit 20m] [--lock KEY]
+`dacq run [--project NAME] [--purpose TEXT] [--light|--heavy] [--weight N] [--mem 2g] [--max-wait 90s] [--time-limit 20m] [--lock KEY]
 [--offload] [--where os=linux,tool=node] [--pull GLOB] -- command args...`
 
 `dacq pause [--for 30m] [--except-lock KEY] [--wait] REASON` and `dacq resume`: see Pause under Scheduler.
 
 `dacq agents install|uninstall|status` manages a short rule in the global instruction files of coding
-agents. By default it asks only for `dacq run --`. With `offload = true` under `[agents]` in `config.toml`,
+agents. By default it asks for `dacq run --purpose "..." --`. With `offload = true` under `[agents]` in `config.toml`,
 it also says when to use `--offload`; run `dacq agents install` after changing that.
 
 `dacq service install|uninstall|status [hub]` manages what starts at login: this machine's daemon, or with

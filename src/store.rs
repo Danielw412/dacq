@@ -404,6 +404,17 @@ impl Project {
         }
     }
 
+    /// A linked worktree's own directory is often a random ID. Prefer the main checkout's name.
+    pub fn name(&self) -> &str {
+        self.id
+            .strip_suffix("/.git")
+            .unwrap_or(&self.root)
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+    }
+
     /// Names a command for learning. The path to a program does not matter, nor in which worktree it
     /// runs.
     pub fn key(&self, argv: &[String]) -> String {
@@ -816,6 +827,9 @@ mod tests {
         fs::create_dir_all(tree.join("sub")).unwrap();
         let link = format!("gitdir: {}\n", main.join(".git/worktrees/tree").display());
         fs::write(tree.join(".git"), link).unwrap();
+        assert_eq!(Project::find(&main).name(), "main");
+        assert_eq!(Project::find(&tree.join("sub")).name(), "main");
+        assert_eq!(Project::plain("/tmp/sandbox/").name(), "sandbox");
         let key = |dir: &Path, argv: &[&str]| {
             let argv: Vec<_> = argv.iter().map(|a| a.to_string()).collect();
             Project::find(dir).key(&argv)

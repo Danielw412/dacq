@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dacq · Fleet</title>
+<style>
+:root {
+  color-scheme:dark;
+  --canvas:#0c0c0e;
+  --ink:#f4f4f5;
+  --soft:#a1a1aa;
+  --paper:#141416;
+  --rule:#2b2b30;
+  --violet:#ac9bff;
+  --green:#62d5a6;
+  --amber:#efb964;
+  --wash:#ffffff09;
+  --curve:10px;
+  font: 14px/1.45 "Inter","Segoe UI Variable","Segoe UI",system-ui,sans-serif;
+  letter-spacing:-.01em;
+  font-variant-numeric: tabular-nums;
+}
+* {box-sizing:border-box}
+body {margin:0;color:var(--ink)}
+html:not(.inline) {background:var(--canvas);padding:0 4vw}
+main {max-width:1100px;margin:auto;padding-block:18px 38px}
+.inline main {padding:0}
+.inline .dashboard {background:var(--canvas);padding:16px;border-radius:var(--radius)}
+button {cursor:pointer;color:inherit;font:inherit;letter-spacing:inherit;background:none;border:0;padding:0}
+button:focus-visible {outline:2px solid var(--violet);outline-offset:2px;z-index:1}
+button:hover {background-color:var(--wash)}
+svg {width:16px;height:16px;vertical-align:middle;flex:none}
+header,.row,.tools,.brand,.controls,.stats,.state,.tool,.slots,.tabs {display:flex;align-items:center}
+header,.row,.stats,.slots {justify-content:space-between}
+header {gap:8px;border-bottom:1px solid var(--rule);padding-bottom:18px}
+.brand {font-size:20px;font-weight:650;letter-spacing:-.8px;gap:8px}
+.brand svg {width:24px;height:24px}
+.tools {gap:16px;font-size:12px}
+.controls {border:1px solid #333337;background:#1a1a1d;border-radius:7px;overflow:hidden}
+.controls button {padding:7px 10px;display:flex;align-items:center;gap:6px;font-weight:500}
+.controls button:focus-visible {outline-offset:-3px}
+#refresh {border-left:1px solid var(--rule)}
+#source {color:var(--soft);font-weight:500}
+#source.live,.running,.online {color:var(--green)}
+.queued,.parked,.paused,#warning {color:var(--amber)}
+#warning:not(:empty) {margin-top:14px;padding:10px 14px;border-left:2px solid;background:#efb9640a}
+#waiting:not(:empty) {color:#c1c1c8;font-size:13px;margin-top:14px;display:flex;gap:9px;align-items:center}
+#waiting:not(:empty):before {content:"";width:10px;height:10px;border-radius:50%;border:1.5px dashed var(--amber);flex:none}
+h1,h2 {margin:0;font-weight:600;letter-spacing:-.035em}
+h1 {font-size:clamp(22px,3vw,28px)}
+h2 {font-size:19px;overflow-wrap:anywhere}
+.heading {margin:28px 0 17px;gap:8px;flex-wrap:wrap}
+small,.sub,#stamp,footer {font-size:12px;color:var(--soft)}
+#stamp {text-align:right}
+#machines {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,282px),1fr));gap:12px}
+.machine {background:var(--paper);border-radius:var(--curve);border:1px solid var(--rule)}
+.machine {display:flex;flex-direction:column;gap:13px;min-width:0;text-align:left;padding:18px}
+.machine:hover {background:#18181b;border-color:#44444a}
+.machine[aria-pressed=true] {border-color:var(--violet);background:color-mix(in srgb,var(--violet) 4%,var(--paper))}
+.machine .row {gap:8px}
+.name {display:flex;align-items:center;gap:9px;font-size:16px;font-weight:600;letter-spacing:-.025em;min-width:0}
+.name svg {width:20px;height:20px;color:#cbcbcf}
+.clip {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.state {gap:6px;font-size:12px;font-weight:500;white-space:nowrap}
+.state:before {content:"";width:7px;height:7px;border-radius:100%;background:currentColor;flex:none}
+.offline {color:var(--soft)}
+.stats {gap:10px}
+.stats b {font-size:20px;font-weight:500;letter-spacing:-.035em;display:block;margin-top:1px}
+.stats small {display:block;font-size:12px}
+.trace {display:block;width:100%;height:46px;color:var(--violet);overflow:visible}
+.meter {height:47px;display:flex;align-items:center;color:var(--soft);font-size:13px}
+.slots {gap:10px;padding-top:12px;border-top:1px solid var(--rule);font-size:12px;color:#b9b9c1}
+.slot {display:flex;align-items:center;gap:6px}
+.blocks {display:flex;gap:3px}
+.blocks i {display:block;background:#333338;width:6px;height:11px;border-radius:2px}
+.blocks i.busy {background:#d2d2da}
+.sub {line-height:1.5}
+.machine .sub {font-size:12px;overflow-wrap:anywhere}
+.counts {display:flex;gap:14px;align-items:center;font-size:12px;font-weight:500}
+.counts>span {display:flex;align-items:center;gap:6px}
+.counts .sub {color:var(--soft)}
+.jobs-head {margin:32px 0 14px;gap:12px;flex-wrap:wrap}
+.tabs {gap:2px;border:1px solid var(--rule);border-radius:8px;padding:2px}
+.tabs button {padding:5px 11px;font-size:12px;color:var(--soft);border-radius:5px;font-weight:500}
+.tabs button[aria-pressed=true] {background:#29292e;color:var(--ink);box-shadow:inset 0 0 0 1px #ffffff08}
+.tabs span {margin-left:5px;color:var(--soft);font-size:11px}
+#clear,#clearProject {color:var(--violet);font-weight:500;font-size:13px;overflow-wrap:anywhere}
+#clearProject {border:1px solid #ac9bff55;border-radius:6px;padding:2px 7px;margin-left:6px}
+.list {overflow:hidden;border:1px solid var(--rule);border-radius:var(--curve)}
+.job,.labels {display:grid;grid-template-columns:1.1fr 2.65fr 1.15fr 1fr 76px;gap:16px;width:100%;padding:12px 16px;text-align:left;align-items:center}
+.labels {color:var(--soft);font-size:12px;font-weight:500;background:var(--paper)}
+.job {border-top:1px solid #242427;font-size:13px;background:#101012}
+.job:hover {background:#17171a}
+.job>* {min-width:0;overflow-wrap:anywhere}
+.project {display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;text-align:left;line-height:1.3}
+.project svg {color:var(--violet);width:17px;height:17px}
+.project:hover,.project[aria-pressed=true] {color:var(--violet);background:none}
+.project:hover span {text-decoration:underline}
+.purpose {font-size:14px;color:#ededf0;line-height:1.45;text-wrap:pretty}
+.missing {color:var(--soft)}
+.job .sub {font-size:12px;display:block;margin-top:2px}
+.job .reason {color:var(--amber)}
+.job .tool {padding-left:25px}
+.job .state {font-size:13px;color:#e1e1e5;gap:7px}
+.job .state:before {height:10px;width:10px;background:none}
+.job .running:before {border:1.5px solid var(--green);background:linear-gradient(90deg,var(--green) 50%,transparent 50%);box-shadow:inset 0 0 0 1.5px #101012}
+.job .starting:before {border:1.5px solid var(--violet);border-top-color:transparent}
+.job .queued:before,.job .parked:before {border:1.5px dashed var(--amber)}
+.where,.time {color:#c1c1ca}
+.time {text-align:right}
+.empty {padding:30px;text-align:center;color:var(--soft)}
+footer {margin-top:16px;font-size:12px}
+[hidden] {display:none!important}
+@media(max-width:930px) and (min-width:680px) {
+  #machines {grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  #machines:has(>:only-child) {grid-template-columns:1fr}
+  #machines:has(>:nth-child(2):last-child) {grid-template-columns:1fr 1fr}
+  .machine {padding:13px;gap:12px}
+  .name {font-size:16px;gap:6px}
+  .stats b {font-size:16px}
+  .stats small,.state,.slots {font-size:12px}
+  .blocks {display:none}
+  .job,.labels {gap:10px;padding-inline:12px;grid-template-columns:1.1fr 2.25fr 1.15fr 1fr 64px}
+  .project,.purpose {font-size:13px}
+  .project {gap:5px}
+  .project svg {width:14px}
+  .job .tool {padding-left:0}
+  .job .sub {font-size:11px}
+}
+@media(max-width:679px) {
+  main {padding-block:12px}
+  header {padding-bottom:12px}
+  .tools {gap:7px;font-size:12px}
+  .controls button {padding:9px}
+  h1 {font-size:20px}
+  #stamp {font-size:11px}
+  .heading {margin:18px 0 11px}
+  #machines {grid-template-columns:1fr;gap:9px}
+  .machine {padding:12px;gap:8px;display:grid;grid-template-columns:1fr 76px}
+  .machine .row,.slots,.machine .sub,.counts {grid-column:1/-1}
+  .stats {gap:5px}
+  .stats b {font-size:16px}
+  .stats small {font-size:11px}
+  .slots {padding-top:8px}
+  .name {font-size:16px}
+  .trace,.meter {height:38px;align-self:center}
+  .meter {font-size:11px}
+  .tabs {width:100%}
+  .tabs button {flex:1;padding-inline:4px}
+  .jobs-head {margin:22px 0 10px;gap:8px}
+  .job {grid-template-columns:1.2fr 1fr auto;gap:6px 10px;padding:14px;font-size:13px}
+  .labels {display:none}
+  .labels+.job {border-top:0}
+  .identity {grid-column:1/3;display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+  .project {font-size:15px}
+  .job .tool {margin:0;padding:0}
+  .purpose {grid-column:1/-1;margin:2px 0 6px}
+  .job .state {font-size:13px}
+  .job .sub {font-size:11px}
+  .job .reason {font-size:12px}
+  .where {grid-column:2/4;font-size:13px;text-align:right}
+  .time {grid-column:3;grid-row:1}
+}
+</style>
+</head>
+<body data-demo>
+<main>
+<section class="dashboard">
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+      <path d="M9 3h21l-5 7H4zM7 13h18l-5 7H2zM5 23h15l-5 7H0z"/>
+    </svg>dacq
+  </div>
+  <div class="tools">
+    <span id="source"></span>
+    <div class="controls">
+      <button id="toggle" title="Pause automatic updates"></button>
+      <button id="refresh" title="Refresh now" aria-label="Refresh now"></button>
+    </div>
+  </div>
+</header>
+<div id="warning" role="status"></div>
+<div class="row heading"><h1>Fleet overview</h1><span id="stamp"></span></div>
+<div id="machines" role="group" aria-label="Filter jobs by machine"></div>
+<div id="waiting"></div>
+<div class="row jobs-head">
+  <div><h2>Jobs</h2><button id="clear" hidden></button><button id="clearProject" hidden></button></div>
+  <div class="tabs" role="group" aria-label="Filter by job status">
+    <button data-filter="all">All</button>
+    <button data-filter="active">Active</button>
+    <button data-filter="queued">Queued</button>
+  </div>
+</div>
+<div class="list">
+  <div class="labels"><span>Project</span><span>What’s happening</span><span>Status</span><span>Machine</span><span class="time">Elapsed</span></div>
+  <div id="jobs"></div>
+</div>
+<footer id="note"></footer>
+</section>
+</main>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const demo = document.body.hasAttribute('data-demo')
+const traces = new Map()
+const clock = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'})
+const icons = {
+  windows:'M3 4h18v13H3zM8 21h8m-4-4v4',
+  linux:'M5 3h14v13H5zM2 20h20M9 8l2 2-2 2m4 0h2',
+  folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
+  refresh:'M20 10a8 8 0 1 0-2 8M20 4v6h-6',
+  pause:'M8 5v14M16 5v14',
+  resume:'M7 4v16l12-8z'
+}
+function icon(key) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[key]}"/></svg>`
+}
+const esc = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const gb = bytes => bytes == null ? '—' : (bytes / 2**30).toFixed(1)+' GB'
+function elapsed(ms) {
+  const s = Math.max(0,Math.floor(ms/1000))
+  if(s>=86400) return Math.floor(s/86400)+'d '+Math.floor(s/3600%24)+'h'
+  if(s>=3600) return Math.floor(s/3600)+'h '+Math.floor(s/60%60)+'m'
+  return s>=60 ? Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s' : s+'s'
+}
+
+const start = Date.now()
+function sample() {
+  const now = Date.now()
+  const task = (project, purpose, activity, program, age, origin, reason, light=false) => ({
+    activity, program, project, purpose, origin, reason, state:reason?'queued':'running',
+    position:reason?1:null, class:light?'light':'heavy', budget:(light?0.5:2)*2**30,
+    since:start-age*1000
+  })
+  function node(name, os, cpu, free, total, temp, heavy, light, jobs) {
+    const level = cpu + Math.round(4*Math.sin((now-start)/12000+cpu))
+    return {name, os, cpu:level, free:free*2**30, total:total*2**30, temp,
+      heavy, light, jobs, remote:name!=='desktop', online:true, seen:now-2000}
+  }
+  return {now, waiting:1, placement:[
+    {project:'api-server',purpose:'Verify the API accepts requests again after the rate limit resets',origin:'desktop'}
+  ], nodes:[
+    node('desktop','windows',62,14.8,32,null,[2,3],[1,4],[
+      task('dacq','Verify queued jobs keep their place after a hub restart','Tests','cargo',312),
+      task('web-client','Build a preview of the new guest checkout flow','Build','npm',147),
+      task('docs','Find unused imports in the updated API examples','Lint','eslint',43,null,null,true)
+    ]),
+    node('lapless','linux',84,2.1,15,94,[1,2],[0,2],[
+      task('api-server','Verify login locks after five failed attempts','Tests','pytest',415,'desktop'),
+      task('web-client','Check that changing quantity recalculates tax and shipping','Tests','npm',89,null,'Waiting for available memory')
+    ]),
+    node('linuxbox','linux',27,9.6,15,58,[1,1],[0,2],[
+      {...task('worker','Check that retrying a failed export skips completed batches','Tests','cargo',18,'lapless'),state:'starting'},
+      task('dacq','Verify Linux workers return build files to Windows','Tests','cargo',36,'desktop','Waiting for heavy slots')
+    ])
+  ]}
+}
+let data, selected = null, project = null, filter = 'all', paused = false, timer, busy = false
+
+// Only the last 13 readings per machine live in this tab.
+function record(node) {
+  if(!node.online || node.cpu == null) return traces.delete(node.name)
+  const values = traces.get(node.name) || []
+  if(demo && !values.length) {
+    for(let i=0;i<12;i++) {
+      values.push(Math.max(0,Math.min(100,node.cpu+Math.round(12*Math.sin(i*4+node.cpu)+8*Math.cos(i)))))
+    }
+  }
+  values.push(node.cpu)
+  traces.set(node.name,values.slice(-13))
+}
+function chart(n) {
+  const values = traces.get(n.name)
+  if(!values) return '<span class="meter">CPU unavailable</span>'
+  if(values.length===1) return '<span class="meter">Collecting CPU history…</span>'
+  const x = (13-values.length)*20
+  const points = values.map((v,i) => (x+20*i)+','+(100-v)).join(' ')
+  return `<svg class="trace" viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="Recent CPU usage">
+    <path d="M0 25H240 M0 50H240 M0 75H240" stroke="var(--rule)" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+    <polygon points="${x},100 ${points} 240,100" fill="currentColor" opacity=".075"/>
+    <polyline points="${points}" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none" vector-effect="non-scaling-stroke"/>
+  </svg>`
+}
+function slot(label,[used,total]) {
+  let blocks = ''
+  if(total<=6) for(let i=0;i<total;i++) blocks+=i<used?'<i class="busy"></i>':'<i></i>'
+  return `<span class="slot">${label} <span class="blocks">${blocks}</span>${used}/${total}</span>`
+}
+const active = j => j.state==='running'||j.state==='starting'
+function machine(n,i) {
+  const state = !n.online?'Offline':n.paused?'Paused':'Online'
+  const seen = elapsed(data.now-n.seen)
+  const title = `<span class="row"><span class="name">${icon(n.os==='windows'?'windows':'linux')}<span class="clip">${esc(n.name)}</span></span>
+    <span class="state ${state.toLowerCase()}">${state}</span></span>`
+  let body = `<span class="sub">Last seen ${seen} ago</span>`
+  if(n.online) {
+    const remote = n.paused?'Pause ends in '+elapsed(n.paused-data.now):
+      !data.local && n.remote?'Accepts remote jobs':'Local jobs only'
+    const busy = n.jobs.filter(active).length
+    const waiting = n.jobs.length-busy
+    const os = n.os==='windows'?'Windows':n.os==='linux'?'Linux':n.os
+    body = `<span class="stats">
+      <span><small>CPU</small><b>${n.cpu==null?'—':n.cpu+'%'}</b></span>
+      <span><small>Free RAM</small><b>${gb(n.free)}</b></span>
+      <span><small>Temp</small><b>${n.temp==null?'—':n.temp+'°C'}</b></span>
+    </span>${chart(n)}
+    <span class="slots">${slot('Heavy',n.heavy)}${slot('Light',n.light)}</span>
+    <span class="counts"><span class="${busy?'running':'sub'}">${busy} active</span><span class="${waiting?'queued':'sub'}">${waiting} queued</span></span>
+    <span class="sub">${esc(os)} · ${remote}</span>`
+    if(selected===n.name) body += `<span class="sub">${gb(n.total)} total RAM · Last seen ${seen} ago</span>`
+  }
+  return `<button class="machine" data-index="${i}" aria-pressed="${selected===n.name}" title="Filter jobs by ${esc(n.name)}">${title}${body}</button>`
+}
+function job({n,j}) {
+  const state = j.state==='running'?'Running':j.state==='starting'?'Starting':j.state==='parked'?'Parked':'Queued'
+  const position = j.position && state==='Queued'?' #'+j.position:''
+  const name = j.project ? `<button class="project" data-project="${esc(j.project)}" aria-pressed="${project===j.project}" title="Filter by project">${icon('folder')}<span>${esc(j.project)}</span></button>` : '<span class="missing">Unknown project</span>'
+  const purpose = j.purpose || j.activity || j.program
+  const tool = [j.purpose && j.activity, (j.purpose || j.activity) && j.program].filter(Boolean).join(' · ')
+  const reason = j.reason || (j.state==='starting'?'Slot reserved. Waiting for the command to start.':'')
+  const budget = j.class ? (j.class==='heavy'?'Heavy':'Light')+' · '+gb(j.budget)+' budget' : ''
+  const since = new Date(j.since)
+  const stamp = j.since==null || !Number.isFinite(+since)?'':clock.format(since)
+  const label = j.state==='running'?'Started':'Requested'
+  return `<div class="job">
+    <div class="identity">${name}<span class="sub tool">${esc(tool)}</span></div>
+    <div class="purpose">${purpose?esc(purpose):'<span class="missing">No description</span>'}
+      ${reason?`<span class="sub ${active(j)?'':'reason'}">${esc(reason)}</span>`:''}</div>
+    <div><span class="state ${state.toLowerCase()}">${state}${position}</span>
+      <span class="sub">${budget}</span></div>
+    <div class="where">${esc(n?.name||'Unassigned')}<span class="sub">${j.origin?'From '+esc(j.origin):'Local'}</span></div>
+    <div class="time">${stamp?elapsed(data.now-j.since):'—'}${stamp?`<span class="sub" title="${label} at ${stamp}">${stamp}</span>`:''}</div>
+  </div>`
+}
+function draw() {
+  if(!data) return
+  const nodes = data.nodes
+  if(!nodes.some(n=>n.name===selected)) selected=null
+  const focus = document.activeElement?.dataset.index
+  $('machines').innerHTML = nodes.map(machine).join('')||'<div class="empty">Waiting for machines to report to the hub.</div>'
+  if(focus!=null) $('machines').children[focus]?.focus({preventScroll:true})
+  const placement = data.placement||[]
+  const extra = data.waiting-placement.length
+  $('waiting').textContent = extra>0 && selected==null && !project ? extra+(extra===1?' more job is':' more jobs are')+' awaiting placement without details.' : ''
+  $('clear').hidden = selected==null
+  $('clear').textContent = 'Show all machines ×'
+  document.querySelector('h2').textContent = selected==null?'Jobs':'Jobs on '+selected
+  $('clearProject').hidden = project==null
+  $('clearProject').textContent = (project||'')+' ×'
+  const all = nodes.filter(n=>selected==null||n.name===selected).flatMap(n=>(n.jobs||[]).map(j=>({n,j})))
+  if(selected==null) placement.forEach((entry,i)=>all.push({
+    j:{...entry,state:'queued',position:i+1,reason:'Waiting for a machine'}
+  }))
+  const jobs = all.filter(({j})=>project==null||j.project===project)
+  const matches = (key,j) => key==='all'||(key==='active')===active(j)
+  for(const b of document.querySelectorAll('[data-filter]')) {
+    const key = b.dataset.filter
+    b.setAttribute('aria-pressed',key===filter)
+    b.innerHTML = key[0].toUpperCase()+key.slice(1)+'<span>'+jobs.filter(({j})=>matches(key,j)).length+'</span>'
+  }
+  const rows = jobs.filter(({j})=>matches(filter,j))
+  rows.sort((a,b)=>Number(active(b.j))-Number(active(a.j)))
+  const empty = nodes.some(n=>n.name===selected&&!n.online)?'Machine offline. No current job data.':
+    filter==='all'?'No active jobs.':'No '+filter+' jobs.'
+  const focusedProject = document.activeElement?.dataset.project
+  $('jobs').innerHTML = rows.map(job).join('')||`<div class="empty">${empty}</div>`
+  if(focusedProject) [...$('jobs').querySelectorAll('button')].find(b=>b.dataset.project===focusedProject)?.focus({preventScroll:true})
+  $('note').textContent = 'Select a project or machine to filter jobs. Slots show used / total. Charts show recent CPU usage.'+
+    (nodes.some(n=>n.jobs?.length>=50)&&!data.local?' The hub reports up to 50 jobs per machine.':'')
+}
+
+function controls() {
+  $('toggle').innerHTML = paused?icon('resume')+'Resume':icon('pause')+'5s'
+  $('toggle').title = paused?'Resume automatic updates':'Pause automatic updates'
+  $('toggle').setAttribute('aria-label',$('toggle').title)
+}
+async function refresh() {
+  clearTimeout(timer)
+  if(busy || document.hidden) return
+  busy=true
+  try {
+    let next
+    if(demo) next=sample()
+    else {
+      const reply = await fetch('/fleet.json',{headers:{'X-Dacq':'dashboard'},signal:AbortSignal.timeout(7000)})
+      if(!reply.ok) throw Error()
+      next=await reply.json()
+    }
+    if(data && next.now-data.now>15000) traces.clear()
+    for(const name of traces.keys()) if(!next.nodes.some(n=>n.name===name)) traces.delete(name)
+    if(next.now!==data?.now) next.nodes.forEach(record)
+    data=next
+    $('source').textContent = demo?'Sample data':data.local?'Local only':'Live fleet'
+    $('source').className = demo?'':'live'
+    $('stamp').textContent = 'Updated '+new Date(data.now).toLocaleTimeString()
+    $('warning').textContent = ''
+    draw()
+  } catch {
+    $('source').textContent = 'Disconnected'
+    $('source').className = ''
+    $('warning').textContent = (data?'Showing the last snapshot. ':'')+'Check the daemon and hub with dacq status.'
+  } finally {
+    busy=false
+    if(!paused && !document.hidden) timer=setTimeout(refresh,5000)
+  }
+}
+$('machines').onclick = event => {
+  const b=event.target.closest('button')
+  if(!b) return
+  const name=data.nodes[b.dataset.index].name
+  selected=selected===name?null:name
+  filter='all'
+  draw()
+}
+$('clear').onclick=()=>{selected=null;draw()}
+$('jobs').onclick=event=>{
+  const name=event.target.closest('button')?.dataset.project
+  if(!name) return
+  project=project===name?null:name
+  draw()
+}
+$('clearProject').onclick=()=>{project=null;draw()}
+document.querySelector('.tabs').onclick=event=>{
+  if(event.target.dataset.filter) {filter=event.target.dataset.filter;draw()}
+}
+$('toggle').onclick=()=>{
+  paused=!paused
+  controls()
+  clearTimeout(timer)
+  if(!paused) refresh()
+}
+$('refresh').innerHTML=icon('refresh')
+$('refresh').onclick=refresh
+document.addEventListener('visibilitychange',()=>{
+  clearTimeout(timer)
+  if(!document.hidden && !paused) refresh()
+})
+controls()
+refresh()
+</script>
+</body>
+</html>

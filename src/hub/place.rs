@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::slots;
 use crate::{
     config::Size,
-    proto::{Class, NodeState, NodeStatus, Requirements, State},
+    proto::{Class, JobLabel, NodeState, NodeStatus, Requirements, State},
 };
 
 // The defaults of [queue]. A node's own limits are not in its status, and its queue applies them anyway.
@@ -19,6 +19,9 @@ const MEM_PRESSURE_MAX: f32 = 10.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlaceRequest {
     pub origin: String,
+    /// For viewers of the global queue only.
+    #[serde(default)]
+    pub label: JobLabel,
     pub require: Requirements,
     pub class: Class,
     pub weight: u32,
@@ -271,6 +274,7 @@ mod tests {
     fn request() -> PlaceRequest {
         PlaceRequest {
             origin: "me".into(),
+            label: JobLabel::default(),
             require: Requirements::default(),
             class: Class::Heavy,
             weight: 1,

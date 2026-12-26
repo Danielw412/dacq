@@ -7,7 +7,7 @@ use lexopt::prelude::*;
 
 use crate::{
     config::{Size, parse_duration},
-    proto::{Class, JobSpec, Requirements},
+    proto::{Class, JobLabel, JobSpec, Requirements},
 };
 
 /// Where agents put the ID of their session, for the commands they start. Gemini CLI has none.
@@ -21,6 +21,7 @@ const SESSIONS: [&str; 4] = [
 #[derive(Debug, Default)]
 pub struct JobArgs {
     pub command: Vec<OsString>,
+    label: JobLabel,
     class: Option<Class>,
     weight: Option<u32>,
     mem: Option<u64>,
@@ -45,6 +46,15 @@ impl JobArgs {
                 Long("weight") => a.weight = Some(p.value()?.parse()?),
                 Long("mem") => a.mem = Some(p.value()?.string()?.parse::<Size>()?.0),
                 Long("lock") => a.lock = Some(p.value()?.string()?),
+                Long("project") => {
+                    a.label.project = label(&mut p, "--project", JobLabel::PROJECT_LIMIT)?;
+                    if a.label.project.contains(['/', '\\']) {
+                        bail!("--project takes a name, not a path");
+                    }
+                }
+                Long("purpose") => {
+                    a.label.purpose = label(&mut p, "--purpose", JobLabel::PURPOSE_LIMIT)?;
+                }
                 Long("time-limit") => a.time_limit = Some(duration(&mut p)?),
                 Long("max-wait") if run => a.max_wait = Some(duration(&mut p)?),
                 Long("offload") if run => a.offload = true,
@@ -81,6 +91,7 @@ impl JobArgs {
     pub fn spec(&self) -> Result<JobSpec> {
         let dir = env::current_dir().context("cannot find the current directory")?;
         Ok(JobSpec {
+            label: self.label.clone(),
             argv: self
                 .command
                 .iter()
@@ -101,6 +112,15 @@ impl JobArgs {
     pub fn is_utf8(&self) -> bool {
         self.command.iter().all(|a| a.to_str().is_some())
     }
+}
+
+fn label(p: &mut lexopt::Parser, flag: &str, limit: usize) -> Result<String> {
+    let value = p.value()?.string()?;
+    let text = value.trim();
+    if text.is_empty() || text.chars().count() > limit || value.chars().any(char::is_control) {
+        bail!("{flag} needs one line of 1 to {limit} characters");
+    }
+    Ok(text.into())
 }
 
 fn duration(p: &mut lexopt::Parser) -> Result<Duration> {
@@ -161,6 +181,38 @@ mod tests {
     }
 
     #[test]
+    fn public_labels_are_separate_from_the_command() {
+        for run in [true, false] {
+            let parser = lexopt::Parser::from_args([
+                "--project",
+                "web",
+                "--purpose",
+                "Check login retries",
+                "--",
+                "npm",
+                "test",
+                "--purpose",
+                "private",
+            ]);
+            let spec = JobArgs::parse(parser, run)
+                .unwrap()
+                .unwrap()
+                .spec()
+                .unwrap();
+            assert_eq!(spec.label.project, "web");
+            assert_eq!(spec.label.purpose, "Check login retries");
+            assert_eq!(spec.argv, ["npm", "test", "--purpose", "private"]);
+        }
+        for text in ["".into(), "a\nb".into(), "é".repeat(81)] {
+            let parser = lexopt::Parser::from_args(["--purpose", &text, "npm"]);
+            assert!(JobArgs::parse(parser, true).is_err());
+        }
+        let old: JobSpec = serde_json::from_str(r#"{"dir":"shop"}"#).unwrap();
+        assert_eq!(old.label, JobLabel::default());
+        assert!(serde_json::to_value(old).unwrap().get("label").is_none());
+    }
+
+    #[test]
     fn the_command_keeps_its_own_flags() {
         for (line, want) in [
             ("-- npm test -- --light", "npm test -- --light"),
@@ -181,6 +233,7 @@ mod tests {
             ("", true, "as in `dacq run -- npm test`"),
             ("--light", true, "no command"),
             ("--weight 0 x", true, "at least 1"),
+            ("--project /home/shop x", true, "name"),
             ("--weight 2 --light x", true, "leave out --light"),
             ("--mem lots x", true, "not like 512m"),
             ("--max-wait 90 x", true, "not like 90s"),
