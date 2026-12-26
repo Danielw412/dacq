@@ -1,6 +1,6 @@
 [package]
 name = "dacq"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Queue builds and tests across AI coding agents on Windows and Linux, with optional Tailscale offloading"

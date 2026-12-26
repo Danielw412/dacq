@@ -29,7 +29,7 @@ Outside Git it uses the working folder. Use `--project` for a clearer name, up t
 Keep `--purpose` to one line of at most 80 characters. Both fields are public to dashboard
 viewers and can appear in job history. Leave out secrets, paths and private details.
 
-Upgrade the client, daemons and hub for labels throughout the fleet. Older versions may omit
+Labels need v0.2.0 or later on every machine and the hub. Older versions leave out
 labels or show only the number of jobs waiting for placement. After upgrading the CLI, refresh
 your agent rules with `dacq agents install` to ask agents to supply a purpose in the same call.
 There is no separate summarization request. The dashboard recognizes common tasks such as

@@ -1,28 +1,36 @@
-## dacq v0.1.1
+## dacq v0.2.0
 
-Installing, updating or removing the login service no longer cancels jobs without a word.
+See what all your machines are doing in one page, and what each job is for.
 
-### What changed
+### What's new
 
-- `dacq service install` and `dacq service uninstall` have to stop the daemon. That cancels jobs
-  from `dacq submit`, jobs from other machines and jobs sent to them with `--offload`, also those
-  that still wait. If there are any, both commands now list them, change nothing and exit 125.
-  `--force` goes on anyway. Jobs that a plain `dacq run` runs or keeps in line go on as before.
-- `dacq service install --help` shows the help.
+- `dacq dashboard` opens a read-only page with every machine's CPU, free memory, temperature and
+  slots, and the jobs that run or wait with the reason why. Without a fleet it shows this machine.
+  It listens only on 127.0.0.1 and asks for nothing while nobody looks. Try it with `--demo`. The
+  [guide](https://github.com/Danielw412/dacq/blob/v0.2.0/docs/DASHBOARD.md) also covers opening it
+  on your phone through Tailscale.
+- `dacq run` and `dacq submit` take `--purpose "Check that cart totals include tax"`. The dashboard
+  and `dacq status` show it.
+- Jobs show the name of their repository, also from a subdirectory or a linked Git worktree.
+  `--project NAME` changes it.
+- The rule for coding agents asks them for a purpose in the same command.
 
-### Updating from v0.1.0
+Everybody who can open the dashboard sees machine names, projects, purposes and program names.
+It leaves out arguments, paths, environment variables and output. Do not put secrets in a purpose.
 
-Follow the [update steps](https://github.com/Danielw412/dacq/blob/v0.1.1/docs/INSTALL.md#update-or-roll-back)
-and check `dacq status` yourself this time. The `dacq service uninstall` of v0.1.0 does not have the
-check yet. A daemon of v0.1.0 cannot say which jobs would end either, so v0.1.1 lists every job that
-it runs or keeps in line, but not those that it has sent to other machines.
+### Updating
+
+Follow the [update steps](https://github.com/Danielw412/dacq/blob/v0.2.0/docs/INSTALL.md#update-or-roll-back).
+In a fleet, update the hub first, then the other machines. Different versions work together, but an
+older hub or daemon drops purposes and project names. Then run `dacq agents install --dry-run` and
+`dacq agents install` to refresh the rule for your agents.
 
 ### Get started
 
-- [Windows and Linux quick start](https://github.com/Danielw412/dacq/tree/v0.1.1#install-it-yourself)
-- [Instructions for an agent setting up dacq](https://github.com/Danielw412/dacq/blob/v0.1.1/skills/dacq/SKILL.md)
-- [Manual installation and SHA-256 verification](https://github.com/Danielw412/dacq/blob/v0.1.1/docs/INSTALL.md)
-- [Optional fleet setup and trust requirements](https://github.com/Danielw412/dacq/blob/v0.1.1/docs/FLEET.md)
+- [Windows and Linux quick start](https://github.com/Danielw412/dacq/tree/v0.2.0#install-it-yourself)
+- [Instructions for an agent setting up dacq](https://github.com/Danielw412/dacq/blob/v0.2.0/skills/dacq/SKILL.md)
+- [Manual installation and SHA-256 verification](https://github.com/Danielw412/dacq/blob/v0.2.0/docs/INSTALL.md)
+- [Optional fleet setup and trust requirements](https://github.com/Danielw412/dacq/blob/v0.2.0/docs/FLEET.md)
 
 Download **install.ps1** for Windows x64 or **install.sh** for x86-64 Linux with glibc.
 The scripts verify the matching executable before installing it. Use `-Service` or
