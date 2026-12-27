@@ -134,7 +134,7 @@ impl Store {
         add_line(&self.history(), record)
     }
 
-    /// Oldest first.
+    /// Oldest first, except that entries of the same moment may have changed places.
     pub fn perf_log(&self) -> io::Result<Vec<Perf>> {
         read_lines(&self.perf())
     }

@@ -96,6 +96,8 @@ async fn the_log_says_what_became_of_offloaded_jobs() {
     for what in ["done", "local", "lost"] {
         let mut p = b.ask(network::offload(what)).await;
         while p.r.next().await.unwrap().is_some() {}
+        // The threads that write may overtake each other.
+        b.written().await;
     }
     let mut stuck = b.ask(network::offload("stuck")).await;
     stuck.queued().await;
