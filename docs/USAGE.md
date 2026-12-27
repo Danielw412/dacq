@@ -37,6 +37,23 @@ to distinguish these conditions from a program returning the same number.
 | 125 | Invalid invocation or could not start | Read the diagnostic and check `dacq run --help` |
 | 130 | Cancelled | Check why it was stopped |
 
+## Finding out what is slow
+
+`dacq stats` sums up the last 24 hours of this machine. Use `--since 72h` for more and `--json` for a script.
+Run it on each machine of a fleet, since each one keeps its own history.
+
+| What it shows | What may help |
+|---|---|
+| Long waits for a slot while the CPU was mostly idle | A higher `heavy_slots`, or `--offload` |
+| Long waits for a lock | Use the lock for less, such as the measurement but not the build before it |
+| Long waits for memory | `--mem` for commands that need less than was set aside |
+| More memory used than set aside | `--mem` for those commands, or a higher `heavy_mem` |
+| Much setup before the command | A `setup` command and `setup_key` in `.dacq.toml` |
+| Requests to offload that did not run elsewhere | The reasons are listed |
+
+Waiting times are sums over all jobs, so ten jobs that wait for the same hour count as ten hours. Jobs from
+older versions of dacq show up as "not recorded".
+
 ## Tuning
 
 Start with the defaults. The queue uses CPU availability and memory headroom, plus memory

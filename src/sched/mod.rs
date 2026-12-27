@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     config::{Queue, Size},
     proto::{Class, Metrics},
@@ -59,12 +61,32 @@ impl Paused {
     }
 }
 
+/// What a reason comes down to, for statistics. A job behind another one waits for what that one waits
+/// for: that is what would have to change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Lock,
+    Slot,
+    Memory,
+    Cpu,
+    Temperature,
+    Settle,
+    Pause,
+    /// Its client left with exit 75 and has not come back yet.
+    Parked,
+    /// Not looked at yet, or written by a newer dacq.
+    #[serde(other)]
+    Other,
+}
+
 /// Why a queued job has not started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     /// 1 is next. Each class has its own line.
     pub position: u32,
     pub reason: String,
+    pub cause: Cause,
 }
 
 pub struct Scheduler {
@@ -86,6 +108,7 @@ struct Queued {
     /// for the comfort of running jobs no longer apply, or the later job could delay this one.
     overtaken: bool,
     reason: String,
+    cause: Cause,
 }
 
 struct Running {
@@ -96,8 +119,8 @@ struct Running {
 
 struct Wait {
     reason: String,
-    /// Waits only for its lock, so later jobs may use what it leaves over.
-    lock: bool,
+    /// A job that waits only for its lock lets later ones use what it leaves over.
+    cause: Cause,
     /// When to look again even if no job starts or ends.
     recheck: Option<Duration>,
 }
@@ -195,6 +218,7 @@ impl Scheduler {
             parked: None,
             overtaken: false,
             reason: "waiting for the queue to look at it".into(),
+            cause: Cause::Other,
         });
     }
 
@@ -203,6 +227,7 @@ impl Scheduler {
         if let Some(q) = self.queued.iter_mut().find(|q| q.item.id == id) {
             q.parked = Some(now);
             q.reason = "waiting for its command to be run again".into();
+            q.cause = Cause::Parked;
         }
     }
 
@@ -255,26 +280,27 @@ impl Scheduler {
         let paused = self.paused(now).cloned();
         let holds = |item: &Item| paused.as_ref().and_then(|p| p.holds(now, item));
         let mut started = Vec::new();
-        let mut stopped: [Option<String>; 2] = [None, None];
+        let mut stopped: [Option<(String, Cause)>; 2] = [None, None];
         for mut q in std::mem::take(&mut self.queued) {
             let class = q.item.class;
             if q.parked.is_some() {
                 // Skipped, and keeps nothing from others.
             } else if let Some(why) = holds(&q.item) {
                 // The same. Those that may start must not wait for it.
-                q.reason = why;
+                (q.reason, q.cause) = (why, Cause::Pause);
                 self.recheck = Some(self.recheck.map_or(PAUSE_NEWS, |r| r.min(PAUSE_NEWS)));
-            } else if let Some(why) = &stopped[class as usize] {
+            } else if let Some((why, cause)) = &stopped[class as usize] {
                 q.reason = format!("behind an earlier job that is {why}");
+                q.cause = *cause;
             } else if let Some(wait) = self.gate(now, metrics, &room, &q) {
                 room.keep(&q.item);
                 if let Some(d) = wait.recheck {
                     self.recheck = Some(self.recheck.map_or(d, |r| r.min(d)));
                 }
-                if !wait.lock {
-                    stopped[class as usize] = Some(wait.reason.clone());
+                if wait.cause != Cause::Lock {
+                    stopped[class as usize] = Some((wait.reason.clone(), wait.cause));
                 }
-                q.reason = wait.reason;
+                (q.reason, q.cause) = (wait.reason, wait.cause);
             } else {
                 room.run(&q.item, q.item.budget);
                 for earlier in &mut self.queued {
@@ -300,10 +326,10 @@ impl Scheduler {
 
     /// Why a job cannot start now, or None if it can.
     fn gate(&mut self, now: Instant, m: &Metrics, room: &Room, q: &Queued) -> Option<Wait> {
-        let blocked = |reason, recheck| {
+        let blocked = |cause, reason, recheck| {
             Some(Wait {
                 reason,
-                lock: false,
+                cause,
                 recheck,
             })
         };
@@ -318,7 +344,7 @@ impl Scheduler {
             };
             return Some(Wait {
                 reason: format!("waiting for the lock {k:?}, which {who}"),
-                lock: true,
+                cause: Cause::Lock,
                 recheck: None,
             });
         }
@@ -338,6 +364,7 @@ impl Scheduler {
                 n => format!(", {n} kept for an earlier job"),
             };
             return blocked(
+                Cause::Slot,
                 format!("waiting for {what}: {used} of {total} in use{kept}"),
                 None,
             );
@@ -350,10 +377,11 @@ impl Scheduler {
                 now.duration_since(since) >= self.limits.mem_patience
             };
             if !patient {
-                return blocked(reason, Some(RECHECK));
+                return blocked(Cause::Memory, reason, Some(RECHECK));
             }
             if let Some(a) = m.mem_available.filter(|a| *a < HARD_FLOOR) {
                 return blocked(
+                    Cause::Memory,
                     format!("waiting for memory: this machine has only {} left", Size(a)),
                     Some(RECHECK),
                 );
@@ -368,6 +396,7 @@ impl Scheduler {
         if let Some(idle) = m.cpu_idle.filter(|i| *i < self.limits.cpu_idle_min) {
             let min = self.limits.cpu_idle_min;
             return blocked(
+                Cause::Cpu,
                 format!("waiting for the CPU: {idle:.0}% idle, needs {min:.0}%"),
                 Some(RECHECK),
             );
@@ -376,6 +405,7 @@ impl Scheduler {
             && let Some(t) = m.temp.filter(|t| *t > max)
         {
             return blocked(
+                Cause::Temperature,
                 format!("waiting for the CPU to cool down: {t:.0} C, limit {max:.0} C"),
                 Some(RECHECK),
             );
@@ -384,6 +414,7 @@ impl Scheduler {
             let left = self.limits.settle.saturating_sub(now.duration_since(t));
             if !left.is_zero() {
                 return blocked(
+                    Cause::Settle,
                     "waiting for the job that just started to settle".into(),
                     Some(left),
                 );
@@ -444,6 +475,7 @@ impl Scheduler {
             let waiting = Waiting {
                 position: *ahead + 1,
                 reason: q.reason.clone(),
+                cause: q.cause,
             };
             *ahead += u32::from(q.parked.is_none());
             (q.item.id.clone(), waiting)

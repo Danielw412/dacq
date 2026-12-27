@@ -498,11 +498,13 @@ async fn an_idle_daemon_does_nothing() {
     let samples = || lock(&b.machine.0).samples;
     secs(3600).await;
     assert_eq!(samples(), 0);
-    // A job that runs with nobody waiting needs no readings either, nor does one that waits for a slot.
+    // A job that runs with nobody waiting needs none either, except for the performance log. The same
+    // goes for one that waits for a slot.
     let id = b.submit(&["sleep:3600"]).await;
     let waits = b.submit(&["x"]).await;
     secs(3000).await;
-    assert!(samples() <= 2, "{}", samples());
+    let logged = 3000 / LOG_EVERY.as_secs() as u32;
+    assert!(samples() <= logged + 2, "{}", samples());
     b.wait(&id).await;
     b.wait(&waits).await;
     // One that waits for memory does.

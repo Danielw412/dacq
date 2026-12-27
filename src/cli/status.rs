@@ -91,7 +91,7 @@ fn render(node: &NodeStatus, finished: &[Job], fleet: Option<&Fleet>, now: u64) 
         };
         out.push('\n');
         line(&mut out, &format!("Fleet, hub {}{waiting}", f.hub));
-        let rows: Vec<Row> = f.nodes.iter().map(|n| node_row(n, now)).collect();
+        let rows: Vec<Row<7>> = f.nodes.iter().map(|n| node_row(n, now)).collect();
         table(
             &mut out,
             ["NODE", "HEAVY", "LIGHT", "CPU", "FREE", "JOBS", "STATUS"],
@@ -103,7 +103,7 @@ fn render(node: &NodeStatus, finished: &[Job], fleet: Option<&Fleet>, now: u64) 
 
 /// A table of jobs.
 pub fn list<'a>(jobs: impl IntoIterator<Item = &'a Job>, now: u64) -> String {
-    let rows: Vec<Row> = jobs.into_iter().map(|j| job_row(j, now)).collect();
+    let rows: Vec<Row<7>> = jobs.into_iter().map(|j| job_row(j, now)).collect();
     let mut out = String::new();
     table(
         &mut out,
@@ -113,12 +113,13 @@ pub fn list<'a>(jobs: impl IntoIterator<Item = &'a Job>, now: u64) -> String {
     out
 }
 
-struct Row {
-    cells: [String; 7],
-    note: String,
+pub(super) struct Row<const N: usize> {
+    pub cells: [String; N],
+    /// Goes on a line of its own.
+    pub note: String,
 }
 
-fn job_row(j: &Job, now: u64) -> Row {
+fn job_row(j: &Job, now: u64) -> Row<7> {
     let state = match (j.state, j.position, j.outcome) {
         (State::Running, ..) => "running".into(),
         (State::Queued, Some(n), _) => format!("number {n}"),
@@ -132,13 +133,6 @@ fn job_row(j: &Job, now: u64) -> Row {
     }
     notes.extend(j.origin.as_ref().map(|n| format!("from {n}")));
     notes.extend(j.node.as_ref().map(|n| format!("on {n}")));
-    // Both separators, since a job may come from the other kind of machine.
-    let dir = j.spec.dir.trim_end_matches(['/', '\\']);
-    let project = if j.spec.label.project.is_empty() {
-        dir.rsplit(['/', '\\']).next().unwrap_or_default()
-    } else {
-        &j.spec.label.project
-    };
     if !j.spec.label.purpose.is_empty() {
         notes.push(j.spec.label.purpose.clone());
     }
@@ -157,15 +151,25 @@ fn job_row(j: &Job, now: u64) -> Row {
                 0 => "-".into(), // another machine decides
                 b => Size(b).to_string(),
             },
-            clip(project, 16),
+            clip(project(j), 16),
             command(&j.spec.argv),
         ],
         note: notes.join(", "),
     }
 }
 
+/// Its label, else the last part of its directory.
+pub(super) fn project(j: &Job) -> &str {
+    if !j.spec.label.project.is_empty() {
+        return &j.spec.label.project;
+    }
+    // Both separators, since a job may come from the other kind of machine.
+    let dir = j.spec.dir.trim_end_matches(['/', '\\']);
+    dir.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
 /// Without the directory of the program, which would fill the line.
-fn command(argv: &[String]) -> String {
+pub(super) fn command(argv: &[String]) -> String {
     let mut words = argv.iter().map(String::as_str);
     let program = words.next().unwrap_or_default();
     let name = Path::new(program).file_name().and_then(|n| n.to_str());
@@ -177,7 +181,7 @@ fn command(argv: &[String]) -> String {
     text
 }
 
-fn node_row(n: &crate::proto::NodeState, now: u64) -> Row {
+fn node_row(n: &crate::proto::NodeState, now: u64) -> Row<7> {
     let (s, m) = (&n.node, &n.node.metrics);
     let unknown = || "-".to_owned();
     let status = if !n.online {
@@ -212,15 +216,15 @@ fn node_row(n: &crate::proto::NodeState, now: u64) -> Row {
 }
 
 /// Columns as wide as their content. The last one gets what is left.
-fn table(out: &mut String, head: [&str; 7], rows: &[Row]) {
+pub(super) fn table<const N: usize>(out: &mut String, head: [&str; N], rows: &[Row<N>]) {
     let head = head.map(String::from);
-    let mut widths = [0; 7];
+    let mut widths = [0; N];
     for cells in rows.iter().map(|r| &r.cells).chain([&head]) {
         for (w, c) in widths.iter_mut().zip(cells) {
             *w = c.chars().count().max(*w);
         }
     }
-    let row = |cells: &[String; 7]| {
+    let row = |cells: &[String; N]| {
         let mut text = String::new();
         for (c, w) in cells.iter().zip(widths) {
             let _ = write!(text, "{c:w$}  ");
@@ -236,14 +240,14 @@ fn table(out: &mut String, head: [&str; 7], rows: &[Row]) {
     }
 }
 
-fn line(out: &mut String, text: &str) {
+pub(super) fn line(out: &mut String, text: &str) {
     out.push_str(clip(text, WIDTH).trim_end());
     out.push('\n');
 }
 
 /// Shortens a text to `max` characters. Commands may come from other machines, so nothing in them
 /// reaches the terminal as a control character.
-fn clip(text: &str, max: usize) -> String {
+pub(super) fn clip(text: &str, max: usize) -> String {
     let mut chars = text
         .trim_end()
         .chars()

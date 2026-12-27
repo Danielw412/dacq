@@ -1,7 +1,7 @@
 //! The per-machine agent: it owns the local queue and answers local clients.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::pending,
     io::ErrorKind,
     path::PathBuf,
@@ -29,8 +29,8 @@ use crate::{
         Class, Event, Fleet, Job, JobSpec, Metrics, NodeStatus, Outcome, Pause, State, TreeRef,
         exit, now_ms,
     },
-    sched::{GROWTH, Item, Paused, Scheduler},
-    store::{End, Learned, Project, Record, Store},
+    sched::{Cause, GROWTH, Item, Paused, Scheduler},
+    store::{End, Learned, Perf, Project, Record, Store},
     wire,
 };
 use machine::Machine;
@@ -121,6 +121,10 @@ pub enum Routed {
 const FINISHED: usize = 200;
 /// Readings younger than this are good enough.
 const FRESH: Duration = Duration::from_millis(900);
+/// How late a reading may be and still follow on from the one before.
+const RECENTLY: Duration = Duration::from_secs(5);
+/// Between two readings in the performance log. There are none without jobs.
+const LOG_EVERY: Duration = Duration::from_secs(30);
 /// How long a tree may outlive its client.
 const ORPHAN_GRACE: Duration = Duration::from_secs(5);
 /// The longest pause. Whoever needs more can ask again.
@@ -159,6 +163,11 @@ struct Line {
     learned: Learned,
     metrics: Metrics,
     sampled: Option<Instant>,
+    /// The last reading came soon after the one before. CPU use is counted from one to the next, so after
+    /// a quiet time it says nothing about the jobs.
+    steady: bool,
+    /// When the performance log was last due for a reading.
+    logged: Option<Instant>,
     tools: Vec<String>,
     snapshots: u64,
 }
@@ -171,11 +180,49 @@ struct Live {
     /// What a client must ask for to get this place back after parking.
     ticket: Vec<u8>,
     since: Option<Instant>,
+    /// The same moment in Unix time, for the history.
+    granted_ms: Option<u64>,
+    waited: Waited,
     job: watch::Sender<Job>,
     /// Says why, once the job has to stop.
     stop: watch::Sender<Option<&'static str>>,
     /// How far its output reaches. Closed once that is final. None if the output is not ours.
     log: Option<watch::Receiver<End>>,
+}
+
+impl Live {
+    fn record(&self) -> Record {
+        Record {
+            key: self.key.clone(),
+            ours: self.ours,
+            granted_ms: self.granted_ms,
+            waited: self.waited.spent.clone(),
+            job: self.job.borrow().clone(),
+        }
+    }
+}
+
+/// What a job has spent its time in line on.
+struct Waited {
+    /// Since when it waits for this, if it does.
+    now: Option<(Cause, Instant)>,
+    /// In ms, up to then.
+    spent: BTreeMap<Cause, u64>,
+}
+
+impl Waited {
+    fn turn(&mut self, to: Option<Cause>, now: Instant) {
+        if self.now.map(|n| n.0) == to {
+            return;
+        }
+        if let Some((cause, since)) = self.now {
+            let ms = now.duration_since(since).as_millis() as u64;
+            if ms > 0 {
+                *self.spent.entry(cause).or_default() += ms;
+            }
+        }
+        self.now = to.map(|cause| (cause, now));
+    }
 }
 
 /// How a job ended.
@@ -303,6 +350,8 @@ impl Daemon {
                 learned: Learned::default(),
                 metrics: Metrics::default(),
                 sampled: None,
+                steady: false,
+                logged: None,
                 tools: Vec::new(),
                 snapshots: 0,
             }),
@@ -372,7 +421,7 @@ impl Daemon {
     async fn drive(&self) {
         self.resume().await;
         loop {
-            let quiet = lock(&self.queue).sched.quiet_for(Instant::now().into_std());
+            let quiet = self.quiet_for(Instant::now());
             select! {
                 () = self.wake.notified() => {}
                 () = async { match quiet {
@@ -381,6 +430,18 @@ impl Daemon {
                 } } => self.poll(),
             }
         }
+    }
+
+    /// How long there is nothing to do unless something happens. None means for ever.
+    fn quiet_for(&self, now: Instant) -> Option<Duration> {
+        let line = lock(&self.queue);
+        let log = line.logged.filter(|_| !line.live.is_empty());
+        let log = log.map(|t| (t + LOG_EVERY).saturating_duration_since(now));
+        line.sched
+            .quiet_for(now.into_std())
+            .into_iter()
+            .chain(log)
+            .min()
     }
 
     /// Reads what an earlier daemon left behind. Its jobs that still run count from here on.
@@ -448,7 +509,13 @@ impl Daemon {
     }
 
     fn take_over(&self, line: &mut Line, record: Record) {
-        let Record { key, ours, job } = record;
+        let Record {
+            key,
+            ours,
+            granted_ms,
+            waited,
+            job,
+        } = record;
         let (id, tree) = (job.id.clone(), job.tree);
         line.sched.adopt(Instant::now().into_std(), item(&job));
         let stop = watch::Sender::new(None);
@@ -458,6 +525,11 @@ impl Daemon {
             ours,
             ticket: Vec::new(),
             since: Some(Instant::now()),
+            granted_ms,
+            waited: Waited {
+                now: None,
+                spent: waited,
+            },
             job: watch::Sender::new(job),
             stop,
             log: None,
@@ -531,6 +603,11 @@ impl Daemon {
             ours: job.log.is_some(),
             ticket: job.ticket,
             since: None,
+            granted_ms: None,
+            waited: Waited {
+                now: Some((Cause::Other, Instant::now())),
+                spent: BTreeMap::new(),
+            },
             job: watch::Sender::new(job_now),
             stop: watch::Sender::new(None),
             log: job.log,
@@ -542,8 +619,8 @@ impl Daemon {
     /// Starts what can start, and tells those who wait how they stand. Call it after every change.
     fn poll(&self) {
         let line = &mut *lock(&self.queue);
+        let now = Instant::now();
         if *self.open.borrow() {
-            let now = Instant::now();
             if line.sched.paused(now.into_std()).is_none() && line.sched.unpause().is_some() {
                 self.changes.send_modify(|n| *n += 1);
             }
@@ -565,6 +642,8 @@ impl Daemon {
             for id in line.sched.tick(now.into_std(), &line.metrics) {
                 if let Some(live) = line.live.get_mut(&id) {
                     live.since = Some(now);
+                    live.granted_ms = Some(now_ms());
+                    live.waited.turn(None, now);
                     live.job.send_modify(|j| {
                         j.state = State::Running;
                         (j.position, j.reason) = (None, None);
@@ -572,9 +651,11 @@ impl Daemon {
                     self.changes.send_modify(|n| *n += 1);
                 }
             }
+            self.log_reading(line, now);
         }
         for (id, w) in line.sched.waiting() {
-            if let Some(live) = line.live.get(&id) {
+            if let Some(live) = line.live.get_mut(&id) {
+                live.waited.turn(Some(w.cause), now);
                 live.job.send_if_modified(|j| {
                     let old = (j.position, j.reason.as_ref());
                     let same = old == (Some(w.position), Some(&w.reason));
@@ -600,8 +681,46 @@ impl Daemon {
                 line.sched.set_rss(id, rss);
             }
         }
+        let steady = |t| now - t <= LOG_EVERY + RECENTLY;
+        line.steady = line.sampled.is_some_and(steady);
         line.metrics = self.machine.sample();
         line.sampled = Some(now);
+    }
+
+    /// Writes down how busy the machine is, if there are jobs and it is time.
+    fn log_reading(&self, line: &mut Line, now: Instant) {
+        let due = line.logged.is_none_or(|t| now - t >= LOG_EVERY);
+        if line.live.is_empty() || !due {
+            return;
+        }
+        line.logged = Some(now);
+        self.sample(line, now);
+        if !line.steady {
+            return;
+        }
+        let (heavy, light) = line.sched.used();
+        let waiting = line.live.values();
+        let waiting = waiting.filter(|l| l.job.borrow().state == State::Queued);
+        self.log(Perf::Sample {
+            at_ms: now_ms(),
+            heavy,
+            light,
+            waiting: waiting.count() as u32,
+            metrics: line.metrics,
+        });
+    }
+
+    /// Adds to the performance log in the background. On a full disk it has gaps, which `save` warns of.
+    fn log(&self, entry: Perf) {
+        let Some(me) = self.me.upgrade() else { return };
+        self.saving.send_modify(|n| *n += 1);
+        spawn_blocking(move || {
+            // One at a time, since a file that is too big gets replaced.
+            let saved = lock(&me.saved);
+            let _ = me.store.add_perf(&entry);
+            drop(saved);
+            me.saving.send_modify(|n| *n -= 1);
+        });
     }
 
     fn started(&self, id: &str, tree: TreeRef) {
@@ -622,9 +741,10 @@ impl Daemon {
     }
 
     fn end(&self, line: &mut Line, id: &str, ending: Ending) {
-        let Some(live) = line.live.remove(id) else {
+        let Some(mut live) = line.live.remove(id) else {
             return;
         };
+        live.waited.turn(None, Instant::now());
         line.sched.remove(id);
         live.job.send_modify(|j| {
             j.state = ending.state;
@@ -633,11 +753,7 @@ impl Daemon {
             j.reason = ending.reason;
             j.ended_ms = Some(now_ms());
         });
-        let record = Record {
-            key: live.key,
-            ours: live.ours,
-            job: live.job.borrow().clone(),
-        };
+        let record = live.record();
         line.learned.add(&record);
         self.remember(line, record);
         self.changes.send_modify(|n| *n += 1);
@@ -657,11 +773,7 @@ impl Daemon {
             .live
             .values()
             .filter(|l| l.ours || l.job.borrow().tree.is_some())
-            .map(|l| Record {
-                key: l.key.clone(),
-                ours: l.ours,
-                job: l.job.borrow().clone(),
-            })
+            .map(Live::record)
             .collect();
         let pause = paused(line);
         line.snapshots += 1;

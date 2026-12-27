@@ -5,22 +5,23 @@
 //! a full disk, output and history get lost and jobs go on.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::{
     daemon::Output,
-    proto::{Job, Pause, State},
+    proto::{Job, Metrics, Pause, State},
+    sched::Cause,
 };
 
-/// The history is cut in half when it gets bigger than this.
+/// The history is cut in half when it gets bigger than this, and so is the performance log.
 const HISTORY_MAX: u64 = 1 << 20;
 /// Runs of one command that are remembered.
 const RUNS: usize = 20;
@@ -41,7 +42,46 @@ pub struct Record {
     pub key: String,
     /// The daemon ran it, not a client.
     pub ours: bool,
+    /// When it got its slot. From then until `job.started_ms` its directory was made ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_ms: Option<u64>,
+    /// How long it waited for its slot, in ms, by cause.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub waited: BTreeMap<Cause, u64>,
     pub job: Job,
+}
+
+/// What the performance log holds beside the history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Perf {
+    /// The machine, every now and then while there are jobs.
+    Sample {
+        at_ms: u64,
+        heavy: u32,
+        light: u32,
+        waiting: u32,
+        metrics: Metrics,
+    },
+    /// What became of a request to offload.
+    Offload {
+        at_ms: u64,
+        project: String,
+        /// Until the command started there, or until this was settled.
+        waited_ms: u64,
+        /// Where the command started, if it did.
+        node: Option<String>,
+        /// Why no other machine ran it to its end.
+        reason: Option<String>,
+    },
+}
+
+impl Perf {
+    pub fn at_ms(&self) -> u64 {
+        match self {
+            Perf::Sample { at_ms, .. } | Perf::Offload { at_ms, .. } => *at_ms,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +98,10 @@ impl Store {
 
     fn history(&self) -> PathBuf {
         self.dir.join("history.jsonl")
+    }
+
+    fn perf(&self) -> PathBuf {
+        self.dir.join("perf.jsonl")
     }
 
     fn live(&self) -> PathBuf {
@@ -81,36 +125,22 @@ impl Store {
         dir.create(self.logs())
     }
 
-    /// Finished jobs, oldest first. Lines that make no sense, such as one cut short, are skipped.
+    /// Finished jobs, oldest first.
     pub fn finished(&self) -> io::Result<Vec<Record>> {
-        let text = read(&self.history())?;
-        let lines = text.split(|b| *b == b'\n');
-        Ok(lines
-            .filter_map(|l| serde_json::from_slice(l).ok())
-            .collect())
+        read_lines(&self.history())
     }
 
     pub fn add_finished(&self, record: &Record) -> io::Result<()> {
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
-        let path = self.history();
-        if fs::metadata(&path).is_ok_and(|m| m.len() > HISTORY_MAX) {
-            let text = read(&path)?;
-            let half = &text[text.len() / 2..];
-            let start = half.iter().position(|b| *b == b'\n').map_or(0, |n| n + 1);
-            replace(&path, &half[start..])?;
-        }
-        let mut file = private().read(true).append(true).create(true).open(&path)?;
-        let len = file.metadata()?.len();
-        if len > 0 {
-            let mut last = [0];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last != *b"\n" {
-                line.insert(0, b'\n');
-            }
-        }
-        append(&mut file, &path, len, &line)
+        add_line(&self.history(), record)
+    }
+
+    /// Oldest first, except that entries of the same moment may have changed places.
+    pub fn perf_log(&self) -> io::Result<Vec<Perf>> {
+        read_lines(&self.perf())
+    }
+
+    pub fn add_perf(&self, entry: &Perf) -> io::Result<()> {
+        add_line(&self.perf(), entry)
     }
 
     /// The jobs that were running, or that the daemon was going to run, when it last ran.
@@ -258,6 +288,38 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         r => r,
     }
+}
+
+/// Lines that make no sense, such as one cut short, are skipped.
+fn read_lines<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
+    let text = read(path)?;
+    let lines = text.split(|b| *b == b'\n');
+    Ok(lines
+        .filter_map(|l| serde_json::from_slice(l).ok())
+        .collect())
+}
+
+/// Adds a line to a file, and first drops its older half if it is too big.
+fn add_line(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    if fs::metadata(path).is_ok_and(|m| m.len() > HISTORY_MAX) {
+        let text = read(path)?;
+        let half = &text[text.len() / 2..];
+        let start = half.iter().position(|b| *b == b'\n').map_or(0, |n| n + 1);
+        replace(path, &half[start..])?;
+    }
+    let mut file = private().read(true).append(true).create(true).open(path)?;
+    let len = file.metadata()?.len();
+    if len > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last != *b"\n" {
+            line.insert(0, b'\n');
+        }
+    }
+    append(&mut file, path, len, &line)
 }
 
 /// Writes a file so that readers, and we after a crash, see the old content or the new one.
@@ -666,6 +728,8 @@ mod tests {
         Record {
             key: "k".into(),
             ours: false,
+            granted_ms: None,
+            waited: BTreeMap::new(),
             job: Job {
                 id: id.into(),
                 spec: JobSpec::default(),
@@ -747,6 +811,19 @@ mod tests {
     }
 
     #[test]
+    fn the_history_of_other_versions_can_be_read() {
+        let (_dir, s) = store();
+        s.add_finished(&ran("old", 0, 1, 0)).unwrap();
+        let text = fs::read_to_string(s.history()).unwrap();
+        assert!(!text.contains("waited") && !text.contains("granted_ms"));
+        let newer = text.replace(r#""ours":false"#, r#""ours":false,"waited":{"moon":5}"#);
+        fs::write(s.history(), text + &newer).unwrap();
+        let read = s.finished().unwrap();
+        assert_eq!(read[0], ran("old", 0, 1, 0));
+        assert_eq!(read[1].waited, BTreeMap::from([(Cause::Other, 5)]));
+    }
+
+    #[test]
     fn unfinished_jobs_are_replaced_as_a_whole() {
         let (_dir, s) = store();
         assert_eq!(s.unfinished().unwrap(), []);
@@ -765,10 +842,23 @@ mod tests {
         let (_dir, s) = store();
         s.add_finished(&ran("a", 0, 1, 0)).unwrap();
         s.set_unfinished(&[]).unwrap();
+        s.add_perf(&Perf::Offload {
+            at_ms: 1,
+            project: "shop".into(),
+            waited_ms: 2,
+            node: None,
+            reason: Some("nobody is free".into()),
+        })
+        .unwrap();
         s.create_log("a");
         let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(s.dir.clone()), 0o700);
-        for file in [s.history(), s.live(), segment(&s.logs().join("a"), 0)] {
+        for file in [
+            s.history(),
+            s.perf(),
+            s.live(),
+            segment(&s.logs().join("a"), 0),
+        ] {
             assert_eq!(mode(file), 0o600);
         }
     }

@@ -1,6 +1,7 @@
 //! One client's connection.
 
 use std::{
+    collections::BTreeMap,
     io,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -26,7 +27,7 @@ use crate::{
     cli::VERSION,
     ipc::Duplex,
     proto::{Class, Event, Job, JobSpec, Reply, Report, Request, State, now_ms},
-    store::{End, LogReader, Project, Record},
+    store::{End, LogReader, Perf, Project, Record},
     wire::{Frame, Kind, Reader, Writer},
 };
 
@@ -356,6 +357,8 @@ impl Daemon {
         };
         let Client { mut r, mut w } = c;
         let away = self.send_away(&spec);
+        // For the list of jobs sent away, which must not keep this one for longer than we do.
+        let listed = Arc::downgrade(&away);
         let work = async {
             let (tx, mut relay) = mpsc::channel(16);
             // Its own task, so that a slow client does not keep it from talking to the worker. It ends
@@ -366,6 +369,9 @@ impl Daemon {
                 let start = Instant::now();
                 if spec.label.project.is_empty() {
                     identify(&mut spec, false).await;
+                    if let Some(job) = listed.upgrade() {
+                        lock(&job).spec.label.clone_from(&spec.label);
+                    }
                 }
                 let left = max_wait.map(|d| d.saturating_sub(start.elapsed()));
                 router.run(spec, left, tx).await
@@ -385,24 +391,51 @@ impl Daemon {
             }
             let last = match done.context("the fleet failed").flatten() {
                 Ok(Routed::Done(mut job)) => {
+                    self.log_offload(&lock(&away), None);
                     job.spec = shown(job.spec);
                     let record = Record {
                         key: String::new(),
                         ours: false,
+                        granted_ms: None,
+                        waited: BTreeMap::new(),
                         job: (*job).clone(),
                     };
                     self.remember(&mut lock(&self.queue), record);
                     Ok(Event::Finished { job })
                 }
-                Ok(Routed::Local(reason)) => Ok(Event::Local { reason }),
-                Err(e) => Err(e),
+                Ok(Routed::Local(reason)) => {
+                    self.log_offload(&lock(&away), Some(reason.clone()));
+                    Ok(Event::Local { reason })
+                }
+                Err(e) => {
+                    self.log_offload(&lock(&away), Some(format!("{e:#}")));
+                    Err(e)
+                }
             };
             w.message(&reply(last)).await
         };
         select! {
             sent = work => sent,
-            _ = r.next() => Ok(()),
+            _ = r.next() => {
+                self.log_offload(&lock(&away), Some("its client went away".into()));
+                Ok(())
+            }
         }
+    }
+
+    /// `reason` says why no other machine ran it to its end.
+    fn log_offload(&self, job: &Job, reason: Option<String>) {
+        let at_ms = now_ms();
+        self.log(Perf::Offload {
+            at_ms,
+            project: job.spec.label.project.clone(),
+            waited_ms: job
+                .started_ms
+                .unwrap_or(at_ms)
+                .saturating_sub(job.created_ms),
+            node: job.node.clone(),
+            reason,
+        });
     }
 
     /// Lists a job as sent away for as long as the caller keeps it.

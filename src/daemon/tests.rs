@@ -388,3 +388,4 @@ mod jobs;
 mod leases;
 mod network;
 mod pause;
+mod perf;

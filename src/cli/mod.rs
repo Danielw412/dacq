@@ -29,6 +29,7 @@ mod logs;
 mod pause;
 mod run;
 mod service;
+mod stats;
 mod status;
 mod submit;
 mod token;
@@ -50,6 +51,7 @@ Commands:
   cancel   stop a job
   status   show what is running and waiting
   dashboard  open a read-only fleet dashboard
+  stats    show what jobs waited for and where the time went
   pause    start no jobs on this machine for a while
   resume   end a pause
   doctor   check that dacq works here
@@ -203,6 +205,7 @@ async fn dispatch(mut args: Vec<OsString>) -> Result<i32> {
         "cancel" => cancel::main(args).await,
         "status" => status::main(args).await,
         "dashboard" => dashboard::main(args).await,
+        "stats" => stats::main(args).await,
         "pause" => pause::main(args).await,
         "resume" => pause::resume(args).await,
         "doctor" => doctor::main(args).await,
