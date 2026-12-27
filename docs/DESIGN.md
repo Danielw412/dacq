@@ -154,8 +154,8 @@ first frame is a `proto::Request`; the replies to each are documented there. JSO
 `proto::Reply`, so an error can always be told apart. `Lease` and `Offload` reply with a sequence of
 `Event`s, each wrapped the same way.
 
-State is a directory of small files: a JSONL history used for learning (1 MB), the jobs that have not ended,
-a pause, and the output of daemon-run jobs. Of each job's output the first 4 MB and at least the last 4 MB
+State is a directory of small files: a JSONL history used for learning (1 MB), a performance log (1 MB), the
+jobs that have not ended, a pause, and the output of daemon-run jobs. Of each job's output the first 4 MB and at least the last 4 MB
 are kept, for 7 days and up to 100 MB in all. No database. On a full disk history and output get lost, never
 jobs. A caller's environment is never stored or shown.
 
@@ -171,6 +171,19 @@ towards the 3 runs that make a command light. Nothing is learned from jobs of ot
 not know their repository.
 
 A daemon-run job whose command could not be started ends with code 125, a reason and no `started_ms`.
+
+### What is written down about performance
+
+`dacq stats` reads two files, also without a daemon, and nothing else depends on them.
+
+- **The history** says of each job when it got its slot and how long it waited, by cause. A job behind another
+  one waits for what that one waits for. The time from its slot to `started_ms` is setup. A job that was
+  offloaded has these only in the history of the machine that ran it.
+- **`perf.jsonl`** has a reading of the machine every 30 s while there are jobs, and none without, so an idle
+  daemon still does nothing. CPU use counts from one reading to the next, so the first one after a quiet time
+  is left out. It also says what became of each request to offload, and why if it ran here after all.
+
+Both stay on their machine. Causes are for counting and are not sent to other nodes; the reason is for people.
 
 ## Fleet (`hub`)
 
@@ -301,13 +314,15 @@ include = [".env.test"]              # ignored files that jobs need
 
 | Command | Owner |
 |---|---|
-| `run`, `submit`, `wait`, `logs`, `cancel`, `pause`, `resume`, `status`, `dashboard`, `doctor`, `agents` | client |
+| `run`, `submit`, `wait`, `logs`, `cancel`, `pause`, `resume`, `status`, `stats`, `dashboard`, `doctor`, `agents` | client |
 | `daemon` | core |
 | `hub`, `token` | fleet |
 | `service` | platform |
 
 `dacq run [--project NAME] [--purpose TEXT] [--light|--heavy] [--weight N] [--mem 2g] [--max-wait 90s] [--time-limit 20m] [--lock KEY]
 [--offload] [--where os=linux,tool=node] [--pull GLOB] -- command args...`
+
+`dacq stats [--since 24h] [--json]` shows what jobs waited for and where the time went.
 
 `dacq pause [--for 30m] [--except-lock KEY] [--wait] REASON` and `dacq resume`: see Pause under Scheduler.
 

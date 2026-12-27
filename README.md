@@ -75,6 +75,7 @@ Only commands launched through dacq are queued.
 | Read output or wait for the exit code | `dacq logs ID` or `dacq wait ID` |
 | Say what a run is for | `dacq run --purpose "Check that cart totals include tax" -- npm test` |
 | Watch your machines in a browser | `dacq dashboard` |
+| See what jobs waited for and where time went | `dacq stats` |
 | Check the queue from a script | `dacq status --json` |
 | Stop your job and its subprocesses | `dacq cancel ID` |
 | Try another trusted machine when busy | `dacq run --offload -- npm test` |

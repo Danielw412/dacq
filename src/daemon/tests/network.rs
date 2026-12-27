@@ -2,7 +2,7 @@ use super::*;
 
 /// Acts on the first word of a job: `done`, `local`, `lost`, `stuck` or `works`, which never ends.
 #[derive(Default)]
-struct Hub {
+pub(super) struct Hub {
     asked: Mutex<Vec<(JobSpec, Option<Duration>)>>,
     dropped: Arc<AtomicU32>,
 }
@@ -84,7 +84,7 @@ impl Router for Hub {
     }
 }
 
-fn offload(what: &str) -> Request {
+pub(super) fn offload(what: &str) -> Request {
     Request::Offload {
         spec: JobSpec {
             env: vec![("CI".into(), "hunter2".into())],

@@ -578,6 +578,19 @@ impl Run<'_> {
                 continue;
             }
             *ahead += 1;
+            // One that is behind another names the other's reason, and has its cause.
+            let word = match w.cause {
+                Cause::Lock => "the lock",
+                Cause::Slot => "slot",
+                Cause::Memory => "for memory",
+                Cause::Cpu => "the CPU:",
+                Cause::Temperature => "cool down",
+                Cause::Settle => "settle",
+                c => return Err(format!("{} has the cause {c:?}", item.id)),
+            };
+            if !w.reason.contains(word) {
+                return Err(format!("{:?} is not {:?}", w.reason, w.cause));
+            }
             // No obstacle at all means that it should have started. Patience is checked below.
             let true_reasons = self.obstacles(j, m, false, &behind);
             let said = match w
