@@ -6,9 +6,6 @@ Read `docs/DESIGN.md` first. It is the contract between modules.
 
 - **Dependencies** are the ones in `Cargo.toml`. Ask before adding another, or a feature that pulls in
   more than a little code. Every dependency is compiled on small laptops.
-- **Every module has one owner at a time.** Need something from another module? Use its API and a fake.
-  To change `proto`, `wire`, `config` or another module's public API, tell the lead first; additive
-  changes are fine if you mention them in the PR.
 - **One thread.** The runtime is Tokio's `current_thread`. Never block it: file work that can be slow
   goes to `spawn_blocking`. Never hold a std lock across an await.
 - **`unsafe` is for system calls**, in `proc`, `metrics`, `ipc` and `setup` only, each block with a
@@ -45,5 +42,4 @@ and run `cargo clean` when your PR is merged or you stop for good.
 
 ## Pull requests
 
-One branch and one PR per workstream, against `main`, conventional commit titles. The lead reviews and
-merges. CI must be green on Linux and Windows.
+Open PRs against `main` with conventional commit titles. CI must be green on Linux and Windows.
