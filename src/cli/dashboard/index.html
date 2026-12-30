@@ -258,6 +258,8 @@ function sample() {
   ]}
 }
 let data, selected = null, project = null, filter = 'all', paused = false, timer, busy = false
+// `shown` is the fleet's time on screen. It runs on between snapshots, but only while they arrive.
+let shown, offset, live = false
 
 // Only the last 13 readings per machine live in this tab.
 function record(node) {
@@ -331,7 +333,7 @@ function job({n,j}) {
     <div><span class="state ${state.toLowerCase()}">${state}${position}</span>
       <span class="sub">${budget}</span></div>
     <div class="where">${esc(n?.name||'Unassigned')}<span class="sub">${j.origin?'From '+esc(j.origin):'Local'}</span></div>
-    <div class="time">${stamp?elapsed(data.now-j.since):'—'}${stamp?`<span class="sub" title="${label} at ${stamp}">${stamp}</span>`:''}</div>
+    <div class="time">${stamp?`<span data-since="${+since}">${elapsed(shown-since)}</span>`:'—'}${stamp?`<span class="sub" title="${label} at ${stamp}">${stamp}</span>`:''}</div>
   </div>`
 }
 function draw() {
@@ -371,6 +373,22 @@ function draw() {
     (nodes.some(n=>n.jobs?.length>=50)&&!data.local?' The hub reports up to 50 jobs per machine.':'')
 }
 
+function sync(now) {
+  const fresh = now-performance.now()
+  // With several viewers a snapshot can be a few seconds old. Keep the best estimate, so that
+  // elapsed times do not jump back, unless the fleet's clock was changed.
+  offset = Math.abs(fresh-offset)<15000 ? Math.max(fresh,offset) : fresh
+  shown = performance.now()+offset
+}
+function tick() {
+  if(!live || paused || document.hidden) return
+  shown = performance.now()+offset
+  for(const e of $('jobs').querySelectorAll('[data-since]')) {
+    const text = elapsed(shown-e.dataset.since)
+    if(e.textContent!==text) e.textContent=text
+  }
+}
+
 function controls() {
   $('toggle').innerHTML = paused?icon('resume')+'Resume':icon('pause')+'5s'
   $('toggle').title = paused?'Resume automatic updates':'Pause automatic updates'
@@ -392,12 +410,15 @@ async function refresh() {
     for(const name of traces.keys()) if(!next.nodes.some(n=>n.name===name)) traces.delete(name)
     if(next.now!==data?.now) next.nodes.forEach(record)
     data=next
+    sync(data.now)
+    live=true
     $('source').textContent = demo?'Sample data':data.local?'Local only':'Live fleet'
     $('source').className = demo?'':'live'
     $('stamp').textContent = 'Updated '+new Date(data.now).toLocaleTimeString()
     $('warning').textContent = ''
     draw()
   } catch {
+    live=false
     $('source').textContent = 'Disconnected'
     $('source').className = ''
     $('warning').textContent = (data?'Showing the last snapshot. ':'')+'Check the daemon and hub with dacq status.'
@@ -439,6 +460,8 @@ document.addEventListener('visibilitychange',()=>{
 })
 controls()
 refresh()
+// Each job's second starts at its own moment, so look more often than once a second.
+setInterval(tick,250)
 </script>
 </body>
 </html>
