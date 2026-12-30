@@ -9,7 +9,9 @@ Select a project to see its jobs across machines, or choose **Queued** to see wh
 and why. **Active** includes jobs that have a slot and are still starting. For those jobs,
 elapsed time counts from the request. Once the command runs, it counts from launch.
 The hub reports up to 50 jobs per machine and the first 50 awaiting placement.
-The page refreshes every five seconds while visible. Pausing updates affects only this tab.
+The page refreshes every five seconds while visible, and elapsed times count up every second in
+between. They stop while updates are paused or the connection is lost. Pausing updates affects
+only this tab.
 
 - Try `dacq dashboard --demo` or open [the sample](../src/cli/dashboard/index.html) directly
   in a browser. Both use simulated data and work without a daemon.
